@@ -1,0 +1,25 @@
+--extra-index-url https://download.pytorch.org/whl/cu128
+geopandas==1.2.1
+shapely==2.2.0
+rasterio==1.5.2
+rioxarray==0.25.2
+pandas==3.1.2
+numpy==2.5.4
+scipy==1.18.1
+scikit-learn==1.10.0
+xgboost==3.4.1
+lightgbm==4.7.0
+optuna==5.1.0
+shap==0.54.1
+earthengine-api==1.7.57
+geemap==0.39.1
+torch==2.11.0+cu128
+torchvision==0.26.0+cu128
+terratorch==1.2.16
+timm==1.0.32
+einops==0.8.2
+numba==0.68.1
+matplotlib==3.11.2
+seaborn==0.13.2
+cartopy==0.26.0
+openpyxl==3.1.5

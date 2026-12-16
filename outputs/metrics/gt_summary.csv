@@ -1,0 +1,41 @@
+summary_type,category,total_count,sugarcane_count,non_sugarcane_count,sugarcane_pct,share_pct
+overall,All Samples,7083,862,6221,12.17,100.0
+crop_label,Paddy,1444,0,1444,0.0,20.39
+crop_label,Maize,995,0,995,0.0,14.05
+crop_label,Sugarcane,862,862,0,100.0,12.17
+crop_label,Cotton,845,0,845,0.0,11.93
+crop_label,Soyabean,663,0,663,0.0,9.36
+crop_label,Greengram,357,0,357,0.0,5.04
+crop_label,Ragi,337,0,337,0.0,4.76
+crop_label,Tur,260,0,260,0.0,3.67
+crop_label,Urad,232,0,232,0.0,3.28
+crop_label,Ginger,200,0,200,0.0,2.82
+crop_label,Sorghum,193,0,193,0.0,2.72
+crop_label,Tobacco,166,0,166,0.0,2.34
+crop_label,Others,165,0,165,0.0,2.33
+crop_label,Coconut,96,0,96,0.0,1.36
+crop_label,Fallow,94,0,94,0.0,1.33
+crop_label,Arecanut,70,0,70,0.0,0.99
+crop_label,Mixed,67,0,67,0.0,0.95
+crop_label,Groundnut,37,0,37,0.0,0.52
+district,Mysuru,1196,93,1103,7.78,16.89
+district,Mandya,963,219,744,22.74,13.6
+district,Belagavi,928,186,742,20.04,13.1
+district,Haveri,834,76,758,9.11,11.77
+district,Dharwad,738,0,738,0.0,10.42
+district,Yadgir,674,20,654,2.97,9.52
+district,Bidar,619,78,541,12.6,8.74
+district,Kalaburagi,545,72,473,13.21,7.69
+district,Shivamogga,374,60,314,16.04,5.28
+district,Davanagere,212,58,154,27.36,2.99
+source_folder,FInal_GT,3247,363,2884,11.18,45.84
+source_folder,GT_Summer 2026,2326,200,2126,8.6,32.84
+source_folder,Grount Truth,1334,194,1140,14.54,18.83
+source_folder,Mandya_Hobli_sugracane.shp,176,105,71,59.66,2.48
+binary_balance,Non-Sugarcane (0),6221,0,6221,0.0,87.83
+binary_balance,Sugarcane (1),862,862,0,100.0,12.17
+fold_id,Fold 0,1417,172,1245,12.14,20.01
+fold_id,Fold 1,1417,173,1244,12.21,20.01
+fold_id,Fold 2,1416,172,1244,12.15,19.99
+fold_id,Fold 3,1417,173,1244,12.21,20.01
+fold_id,Fold 4,1416,172,1244,12.15,19.99
