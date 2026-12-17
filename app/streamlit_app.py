@@ -45,10 +45,12 @@ RAW_DIR = PROJECT_ROOT / "data" / "raw"
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 METRICS_DIR = PROJECT_ROOT / "outputs" / "metrics"
 MAPS_DIR = PROJECT_ROOT / "outputs" / "maps"
-BUNDLE_DIR = PROJECT_ROOT / "outputs" / "models" / "live_bundle"
+DEPLOY_DIR = PROJECT_ROOT / "deploy_assets"
+BUNDLE_DIR = live_mod.BUNDLE_DIR
 TEST_20_GPKG = PROCESSED_DIR / "test_gt_20pct.gpkg"
 MANDYA_PTS_PARQUET = METRICS_DIR / "mandya_points_predictions.parquet"
 DISTRICT_SHP = RAW_DIR / "District Boundary" / "District.shp"
+CLOUD_MODE_MSG = "Cloud CPU Mode: LightGBM, XGBoost, RBF-SVM, TWDTW active; enable local GPU for Prithvi-600M"
 
 st.set_page_config(
     page_title="Mandya Geo-AI Command Center",
@@ -275,6 +277,8 @@ def warm_prithvi_backbone() -> str:
 def warm_model_artifact(model_name: str, use_prithvi: bool) -> bool:
     """Lazy-cache individual model weights on demand via st.cache_resource."""
     predictor = get_cached_predictor()
+    if not predictor.prithvi_available:
+        use_prithvi = False
     if model_name in {"Ensemble (LightGBM + XGBoost)", "LightGBM", "XGBoost", "RBF-SVM"}:
         prefix = "prithvi" if use_prithvi else "s1s2"
         if model_name == "Ensemble (LightGBM + XGBoost)":
@@ -289,7 +293,7 @@ def warm_model_artifact(model_name: str, use_prithvi: bool) -> bool:
         else:
             predictor._get_sklearn_model(f"{prefix}_svm_binary.joblib")
             predictor._get_sklearn_model(f"{prefix}_svm_multiclass.joblib")
-    elif model_name != "TWDTW (Time-Weighted DTW)":
+    elif model_name != "TWDTW (Time-Weighted DTW)" and predictor.dl_available:
         dl_arch = live_mod.DL_NAME_MAP[model_name]
         predictor._get_dl_model(dl_arch, "binary")
         predictor._get_dl_model(dl_arch, "multiclass")
@@ -299,6 +303,16 @@ def warm_model_artifact(model_name: str, use_prithvi: bool) -> bool:
         predictor._get_sklearn_model("prithvi_emb_head_binary.joblib")
         predictor._get_sklearn_model("prithvi_emb_head_multiclass.joblib")
     return True
+
+
+@st.cache_data(show_spinner=False)
+def has_gee_ready_cached() -> bool:
+    """Check whether GEE credentials are configured via .env, local auth, or st.secrets."""
+    try:
+        gee_mod = importlib.import_module("gee_common")
+        return bool(gee_mod.has_gee_credentials())
+    except Exception:
+        return False
 
 
 @st.cache_data(show_spinner=False)
@@ -337,6 +351,9 @@ def load_mandya_points_df() -> pd.DataFrame:
 
 @st.cache_data(show_spinner=False)
 def load_mandya_boundary_geojson() -> dict[str, Any] | None:
+    deploy_gj = DEPLOY_DIR / "mandya_boundary.geojson"
+    if deploy_gj.exists():
+        return json.loads(deploy_gj.read_text(encoding="utf-8"))
     if not DISTRICT_SHP.exists():
         return None
     import geopandas as gpd
@@ -587,8 +604,14 @@ def _sync_prithvi(source_key: str) -> None:
 
 
 def render_model_config_bar(prefix_key: str) -> tuple[str, bool]:
+    predictor = get_cached_predictor()
+    avail = predictor.available_models
+    prithvi_ok = predictor.prithvi_available
+
     active_model = st.session_state["model_choice"]
-    active_prithvi = bool(st.session_state["use_prithvi"])
+    if active_model not in avail:
+        active_model = avail[0]
+    active_prithvi = bool(st.session_state["use_prithvi"]) and prithvi_ok
     badge_txt = f"{active_model} + Prithvi-EO-2.0-600M-TL" if active_prithvi else f"{active_model} (S1 + S2 Only)"
     m_key = f"cfg_model_{prefix_key}"
     p_key = f"cfg_prithvi_{prefix_key}"
@@ -596,13 +619,21 @@ def render_model_config_bar(prefix_key: str) -> tuple[str, bool]:
     st.markdown('<div class="config-bar">', unsafe_allow_html=True)
     c1, c2, c3 = st.columns([1.4, 1.2, 1.2], vertical_alignment="center")
     with c1:
-        st.selectbox("Model Architecture", options=live_mod.SUPPORTED_MODELS, key=m_key, on_change=_sync_model, args=(m_key,))
+        st.selectbox("Model Architecture", options=avail, key=m_key, on_change=_sync_model, args=(m_key,))
     with c2:
-        st.toggle("Enable Prithvi-EO-2.0-600M-TL Fusion", key=p_key, on_change=_sync_prithvi, args=(p_key,))
+        st.toggle(
+            "Enable Prithvi-EO-2.0-600M-TL Fusion",
+            key=p_key,
+            disabled=not prithvi_ok,
+            on_change=_sync_prithvi,
+            args=(p_key,),
+        )
     with c3:
         st.markdown(f"<div style='text-align:right;'><span class='active-badge'>Active: {badge_txt}</span></div>", unsafe_allow_html=True)
     st.markdown("</div>", unsafe_allow_html=True)
-    return st.session_state["model_choice"], bool(st.session_state["use_prithvi"])
+    if not prithvi_ok:
+        st.info(CLOUD_MODE_MSG)
+    return st.session_state["model_choice"], active_prithvi
 
 
 # ---------------------------------------------------------------------------
@@ -680,7 +711,9 @@ def render_live_predictor_fragment(presets: dict[str, dict[str, Any]]) -> None:
             end_d.isoformat(),
         )
         if run_btn:
-            with st.status("Running Live Satellite Analysis...", expanded=True) as status:
+            gee_ok = has_gee_ready_cached()
+            status_lbl = "Running Live Satellite Analysis..." if gee_ok else "Evaluating Pre-Extracted Mandya Sentinel-1/2 Curve..."
+            with st.status(status_lbl, expanded=True) as status:
                 try:
                     def _step_log(msg: str) -> None:
                         status.write(f"• {msg}")
@@ -691,16 +724,28 @@ def render_live_predictor_fragment(presets: dict[str, dict[str, Any]]) -> None:
                     warm_model_artifact(active_model, active_prithvi)
 
                     t_live0 = time.perf_counter()
-                    feat_bundle = predictor.fetch_features_for_geometry(
-                        Point(cur_key[1], cur_key[0]),
-                        start_date=cur_key[2], end_date=cur_key[3],
-                        fetch_prithvi=active_prithvi, progress_callback=_step_log,
-                    )
+                    if gee_ok:
+                        feat_bundle = predictor.fetch_features_for_geometry(
+                            Point(cur_key[1], cur_key[0]),
+                            start_date=cur_key[2], end_date=cur_key[3],
+                            fetch_prithvi=active_prithvi, progress_callback=_step_log,
+                        )
+                    else:
+                        _step_log("GEE secrets not configured; matching nearest Mandya field in deploy_assets/mandya_gt_timeseries.parquet...")
+                        feat_bundle = predictor.fetch_precomputed_mandya_features(
+                            cur_key[0], cur_key[1], start_date=cur_key[2], end_date=cur_key[3]
+                        )
                     _step_log(f"Running {active_model}" + (" + Prithvi-EO-2.0-600M-TL..." if active_prithvi else " (S1 + S2)..."))
                     result = predictor.predict_from_features(
                         feat_bundle, model_name=active_model, use_prithvi=active_prithvi, total_elapsed_override=time.perf_counter() - t_live0
                     )
-                    result["gt_hint"] = st.session_state.get("selected_gt_hint")
+                    if feat_bundle.get("source") == "precomputed_mandya_fallback":
+                        loc_m = feat_bundle["location"]
+                        result["gt_hint"] = (
+                            f"Cloud Preset/Nearest Mandya GT (sample_id={loc_m['sample_id']}, True: {loc_m['matched_gt_crop']})"
+                        )
+                    else:
+                        result["gt_hint"] = st.session_state.get("selected_gt_hint")
                     st.session_state["cached_point_features"] = feat_bundle
                     st.session_state["cached_point_key"] = cur_key
                     st.session_state["last_eval_sig"] = (cur_key, active_model, active_prithvi)
@@ -852,8 +897,14 @@ def render_mandya_map_fragment() -> None:
     if specific_crop != "All Crops":
         sub_df = sub_df[sub_df["predicted_crop"] == specific_crop]
 
-    bin_raster = raster_to_webgl_data_uri(str(MAPS_DIR / "mandya_sugarcane_binary.tif"), True, classes) if (show_raster and (MAPS_DIR / "mandya_sugarcane_binary.tif").exists()) else None
-    mc_raster = raster_to_webgl_data_uri(str(MAPS_DIR / "mandya_multicrop.tif"), False, classes) if (show_raster and (MAPS_DIR / "mandya_multicrop.tif").exists()) else None
+    bin_tif = MAPS_DIR / "mandya_sugarcane_binary.tif"
+    if not bin_tif.exists():
+        bin_tif = DEPLOY_DIR / "mandya_sugarcane_binary.tif"
+    mc_tif = MAPS_DIR / "mandya_multicrop.tif"
+    if not mc_tif.exists():
+        mc_tif = DEPLOY_DIR / "mandya_multicrop.tif"
+    bin_raster = raster_to_webgl_data_uri(str(bin_tif), True, classes) if (show_raster and bin_tif.exists()) else None
+    mc_raster = raster_to_webgl_data_uri(str(mc_tif), False, classes) if (show_raster and mc_tif.exists()) else None
 
     m_left, m_right = st.columns(2, gap="medium")
     with m_left:
@@ -916,10 +967,10 @@ def render_mandya_map_fragment() -> None:
         st.dataframe(area_df[area_df["section"] == sec_choice], width="stretch", hide_index=True)
         dl1, dl2, dl3 = st.columns(3)
         dl1.download_button("Area CSV", data=area_csv.read_bytes(), file_name="mandya_area_stats.csv", mime="text/csv", width="stretch")
-        if (MAPS_DIR / "mandya_sugarcane_binary.tif").exists():
-            dl2.download_button("Binary GeoTIFF", data=(MAPS_DIR / "mandya_sugarcane_binary.tif").read_bytes(), file_name="mandya_sugarcane_binary.tif", mime="image/tiff", width="stretch")
-        if (MAPS_DIR / "mandya_multicrop.tif").exists():
-            dl3.download_button("Multi-Crop GeoTIFF", data=(MAPS_DIR / "mandya_multicrop.tif").read_bytes(), file_name="mandya_multicrop.tif", mime="image/tiff", width="stretch")
+        if bin_tif.exists():
+            dl2.download_button("Binary GeoTIFF", data=bin_tif.read_bytes(), file_name="mandya_sugarcane_binary.tif", mime="image/tiff", width="stretch")
+        if mc_tif.exists():
+            dl3.download_button("Multi-Crop GeoTIFF", data=mc_tif.read_bytes(), file_name="mandya_multicrop.tif", mime="image/tiff", width="stretch")
 
 
 @st.fragment
@@ -958,7 +1009,10 @@ def render_batch_upload_fragment() -> None:
             up_gdf = st.session_state["uploaded_gdf"]
             st.success(f"Loaded **{len(up_gdf)} polygons** from `{uploaded_file.name}` (EPSG:4326). Supports up to 100 polygons per live batch.")
 
-            if st.button("Run Live Prediction on Uploaded Polygons", type="primary", width="stretch"):
+            gee_ok = has_gee_ready_cached()
+            if not gee_ok:
+                st.info("Live multi-polygon batch extraction requires `GEE_PROJECT_ID` + `GEE_SERVICE_ACCOUNT_JSON` in Streamlit Secrets (previewing uploaded polygons below).")
+            if st.button("Run Live Prediction on Uploaded Polygons", type="primary", width="stretch", disabled=not gee_ok):
                 prog_bar = st.progress(0.0, text="Starting batch live satellite extraction...")
                 try:
                     if batch_prithvi:
@@ -1129,15 +1183,17 @@ def main() -> None:
     predictor = get_cached_predictor()
     presets = load_mandya_demo_presets()
 
-    if "model_choice" not in st.session_state:
-        st.session_state["model_choice"] = live_mod.SUPPORTED_MODELS[0]
+    if "model_choice" not in st.session_state or st.session_state["model_choice"] not in predictor.available_models:
+        st.session_state["model_choice"] = predictor.available_models[0]
     if "use_prithvi" not in st.session_state:
-        st.session_state["use_prithvi"] = True
+        st.session_state["use_prithvi"] = bool(predictor.prithvi_available)
+    if not predictor.prithvi_available:
+        st.session_state["use_prithvi"] = False
     for mk in ("sidebar_model_select", "cfg_model_tab1", "cfg_model_tab3"):
-        if mk not in st.session_state:
+        if mk not in st.session_state or st.session_state[mk] not in predictor.available_models:
             st.session_state[mk] = st.session_state["model_choice"]
     for pk in ("sidebar_prithvi_toggle", "cfg_prithvi_tab1", "cfg_prithvi_tab3"):
-        if pk not in st.session_state:
+        if pk not in st.session_state or not predictor.prithvi_available:
             st.session_state[pk] = st.session_state["use_prithvi"]
 
     if "selected_lat" not in st.session_state:
@@ -1164,16 +1220,22 @@ def main() -> None:
         st.session_state["upload_batch_result"] = None
 
     device_lbl = predictor.device_label
+    prithvi_ok = predictor.prithvi_available
 
     with st.sidebar:
         st.markdown("## 🛰️ Geo-AI Controls")
-        st.selectbox("Select Classification Model", options=live_mod.SUPPORTED_MODELS, key="sidebar_model_select", on_change=_sync_model, args=("sidebar_model_select",))
-        st.toggle("Enable Prithvi-EO-2.0-600M-TL Foundation Model Fusion", key="sidebar_prithvi_toggle", on_change=_sync_prithvi, args=("sidebar_prithvi_toggle",))
+        st.selectbox("Select Classification Model", options=predictor.available_models, key="sidebar_model_select", on_change=_sync_model, args=("sidebar_model_select",))
+        st.toggle("Enable Prithvi-EO-2.0-600M-TL Foundation Model Fusion", key="sidebar_prithvi_toggle", disabled=not prithvi_ok, on_change=_sync_prithvi, args=("sidebar_prithvi_toggle",))
+        if not prithvi_ok:
+            st.caption(CLOUD_MODE_MSG)
+        prithvi_status_txt = (
+            "ON (0.50/0.50 Fusion)" if (prithvi_ok and st.session_state["use_prithvi"]) else ("OFF (Pure S1+S2)" if prithvi_ok else "Cloud CPU Mode (S1+S2)")
+        )
         st.markdown(
             f"""
             <div class="sidebar-glass-card">
                 <div><span class="sidebar-accent">Pipeline:</span> {st.session_state['model_choice']}</div>
-                <div><span class="sidebar-accent">Prithvi-600M:</span> {'ON (0.50/0.50 Fusion)' if st.session_state['use_prithvi'] else 'OFF (Pure S1+S2)'}</div>
+                <div><span class="sidebar-accent">Prithvi-600M:</span> {prithvi_status_txt}</div>
                 <div><span class="sidebar-accent">Compute:</span> {device_lbl}</div>
                 <div><span class="sidebar-accent">Train / Locked GT:</span> 12,983 / 3,245</div>
                 <div><span class="sidebar-accent">Mandya GT Points:</span> 3,971 polygons</div>
@@ -1182,18 +1244,20 @@ def main() -> None:
             unsafe_allow_html=True,
         )
 
+    prithvi_pill = f"Prithvi-EO-2.0-600M ({device_lbl})" if prithvi_ok else "Cloud CPU Mode (S1+S2 Active)"
+    n_models_lbl = f"{len(predictor.available_models)} Live Models"
     st.markdown(
         f"""
         <div class="hero-banner">
             <div class="hero-title">Mandya & Karnataka Geo-AI Command Center</div>
             <div class="hero-subtitle">
                 WebGL Multi-Modal Sentinel-1 SAR + Sentinel-2 Optical + Prithvi-EO-2.0-600M Intelligence •
-                10 Selectable Models trained on 80% Spatial Blocks & Locked 20% Holdout Verified.
+                {n_models_lbl} trained on 80% Spatial Blocks & Locked 20% Holdout Verified.
             </div>
             <div class="pill-row">
                 <span class="status-pill"><span class="dot-emerald"></span> 16,228 GT Polygons</span>
-                <span class="status-pill"><span class="dot-cyan"></span> Prithvi-EO-2.0-600M ({device_lbl})</span>
-                <span class="status-pill"><span class="dot-gold"></span> 10 Live Models</span>
+                <span class="status-pill"><span class="dot-cyan"></span> {prithvi_pill}</span>
+                <span class="status-pill"><span class="dot-gold"></span> {n_models_lbl}</span>
                 <span class="status-pill"><span class="dot-violet"></span> Mandya District (3,971 Pts)</span>
             </div>
         </div>

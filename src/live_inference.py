@@ -10,11 +10,14 @@ Designed for <0.2s cold import & instant per-model switching:
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import json
 import shutil
 import sys
+import tempfile
 import threading
 import time
+import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
@@ -29,7 +32,13 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 PROJECT_ROOT = SRC_DIR.parent
-BUNDLE_DIR = PROJECT_ROOT / "outputs" / "models" / "live_bundle"
+_FULL_BUNDLE_DIR = PROJECT_ROOT / "outputs" / "models" / "live_bundle"
+DEPLOY_DIR = PROJECT_ROOT / "deploy_assets"
+BUNDLE_DIR = _FULL_BUNDLE_DIR if (_FULL_BUNDLE_DIR / "label_encoder.json").exists() else DEPLOY_DIR
+RELEASE_SVM_URL = (
+    "https://github.com/AniketJha4664/mandya-sugarcane-prithvi-classification/"
+    "releases/download/v1.0.0/s1s2_svm_cloud.zip"
+)
 
 ALL_INDICES = ["RVI", "BR", "NDVI", "EVI", "SAVI"]
 S1_INDICES = ["RVI", "BR"]
@@ -48,6 +57,14 @@ SUPPORTED_MODELS = [
     "InceptionTime",
     "L-TAE (Temporal Attention)",
     "BiGRU + Attention",
+    "TWDTW (Time-Weighted DTW)",
+]
+
+CLOUD_CPU_MODELS = [
+    "Ensemble (LightGBM + XGBoost)",
+    "LightGBM",
+    "XGBoost",
+    "RBF-SVM",
     "TWDTW (Time-Weighted DTW)",
 ]
 
@@ -215,6 +232,10 @@ class LiveCropPredictor:
         self._prithvi_backbone: Any = None
         self._device: Any = None
         self._cuda_hint = shutil.which("nvidia-smi") is not None
+        self._torch_spec = importlib.util.find_spec("torch") is not None
+        self._terratorch_spec = importlib.util.find_spec("terratorch") is not None
+        self._prithvi_pca_present = (bundle_dir / "prithvi_pca.joblib").exists()
+        self._dl_weights_present = (bundle_dir / "s1s2_ltae_binary.pt").exists()
 
         meta_path = bundle_dir / "label_encoder.json"
         if not meta_path.exists():
@@ -253,7 +274,24 @@ class LiveCropPredictor:
         """Return 'CUDA' or 'CPU' without forcing heavy PyTorch import at UI startup."""
         if self._device is not None:
             return str(self._device).upper()
-        return "CUDA" if self._cuda_hint else "CPU"
+        return "CUDA" if (self._cuda_hint and self._torch_spec) else "CPU"
+
+    @property
+    def prithvi_available(self) -> bool:
+        """Return True when Prithvi-EO-2.0-600M-TL backbone and PCA weights are available."""
+        return bool(self._torch_spec and self._terratorch_spec and self._cuda_hint and self._prithvi_pca_present)
+
+    @property
+    def dl_available(self) -> bool:
+        """Return True when PyTorch DL checkpoints exist locally and torch is installed."""
+        return bool(self._torch_spec and self._dl_weights_present)
+
+    @property
+    def available_models(self) -> list[str]:
+        """Return all models runnable in the active runtime (all 10 locally, 5 on Cloud CPU)."""
+        if self.dl_available:
+            return list(SUPPORTED_MODELS)
+        return list(CLOUD_CPU_MODELS)
 
     @property
     def device(self) -> Any:
@@ -262,6 +300,19 @@ class LiveCropPredictor:
 
             self._device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         return self._device
+
+    def _download_cloud_svm_if_needed(self) -> None:
+        """Download S1+S2 RBF-SVM weights from GitHub Release v1.0.0 on first Cloud request."""
+        b_path = self.bundle_dir / "s1s2_svm_binary.joblib"
+        m_path = self.bundle_dir / "s1s2_svm_multiclass.joblib"
+        if b_path.exists() and m_path.exists():
+            return
+        self.bundle_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as tmpd:
+            zip_p = Path(tmpd) / "s1s2_svm_cloud.zip"
+            urllib.request.urlretrieve(RELEASE_SVM_URL, zip_p)
+            with zipfile.ZipFile(zip_p, "r") as zf:
+                zf.extractall(self.bundle_dir)
 
     @property
     def to_utm(self) -> Any:
@@ -285,6 +336,8 @@ class LiveCropPredictor:
                 import joblib
 
                 path = self.bundle_dir / filename
+                if not path.exists() and filename in {"s1s2_svm_binary.joblib", "s1s2_svm_multiclass.joblib"}:
+                    self._download_cloud_svm_if_needed()
                 if not path.exists():
                     raise FileNotFoundError(
                         f"Missing model artifact {path}. Run `python src/10_train_live_production.py --complete-bundle`."
@@ -497,10 +550,77 @@ class LiveCropPredictor:
         return out
 
     def _compute_twdtw_dists(self, X_seq: np.ndarray) -> np.ndarray:
-        """Compute (N, C) TWDTW distances lazily via Numba JIT or pure numpy fallback."""
+        """Compute (N, C) TWDTW distances via Numba JIT or pure NumPy DP (matplotlib-free)."""
         X_seq_tw_z = (X_seq.astype(np.float64) - self.tw_mean) / self.tw_std
-        tw_mod = _lazy_src("06_run_twdtw")
-        return tw_mod.compute_twdtw_distance_matrix(X_seq_tw_z, self.tw_templates, self.tw_weights)
+        tw = self.tw_weights
+        templates = self.tw_templates
+
+        def _dp_single(x: np.ndarray, y: np.ndarray, w: np.ndarray) -> float:
+            m, d_dim = x.shape
+            n = y.shape[0]
+            local = np.sqrt(np.mean((x[:, None, :] - y[None, :, :]) ** 2, axis=-1)) + w
+            dp = np.empty((m, n), dtype=np.float64)
+            dp[0, 0] = local[0, 0]
+            for j in range(1, n):
+                dp[0, j] = dp[0, j - 1] + local[0, j]
+            for i in range(1, m):
+                dp[i, 0] = dp[i - 1, 0] + local[i, 0]
+            for i in range(1, m):
+                for j in range(1, n):
+                    prev = dp[i - 1, j - 1]
+                    if dp[i - 1, j] < prev:
+                        prev = dp[i - 1, j]
+                    if dp[i, j - 1] < prev:
+                        prev = dp[i, j - 1]
+                    dp[i, j] = local[i, j] + prev
+            return float(dp[m - 1, n - 1] / m)
+
+        if importlib.util.find_spec("numba") is not None:
+            from numba import njit, prange
+
+            if not hasattr(self, "_numba_twdtw_fn"):
+                @njit(parallel=True, fastmath=True)
+                def _numba_batch(X_in: np.ndarray, T_in: np.ndarray, W_in: np.ndarray) -> np.ndarray:
+                    n_s = X_in.shape[0]
+                    n_c = T_in.shape[0]
+                    m, d_dim = X_in.shape[1], X_in.shape[2]
+                    n = T_in.shape[1]
+                    out = np.empty((n_s, n_c), dtype=np.float64)
+                    for i in prange(n_s):
+                        for c in range(n_c):
+                            dp = np.empty((m, n), dtype=np.float64)
+                            for a in range(m):
+                                for b in range(n):
+                                    sq = 0.0
+                                    for k in range(d_dim):
+                                        df = X_in[i, a, k] - T_in[c, b, k]
+                                        sq += df * df
+                                    lc = np.sqrt(sq / d_dim) + W_in[a, b]
+                                    if a == 0 and b == 0:
+                                        dp[0, 0] = lc
+                                    elif a == 0:
+                                        dp[0, b] = dp[0, b - 1] + lc
+                                    elif b == 0:
+                                        dp[a, 0] = dp[a - 1, 0] + lc
+                                    else:
+                                        pv = dp[a - 1, b - 1]
+                                        if dp[a - 1, b] < pv:
+                                            pv = dp[a - 1, b]
+                                        if dp[a, b - 1] < pv:
+                                            pv = dp[a, b - 1]
+                                        dp[a, b] = lc + pv
+                            out[i, c] = dp[m - 1, n - 1] / m
+                    return out
+
+                self._numba_twdtw_fn = _numba_batch
+            return self._numba_twdtw_fn(X_seq_tw_z, templates, tw)
+
+        n_s, n_c = X_seq_tw_z.shape[0], templates.shape[0]
+        dists = np.empty((n_s, n_c), dtype=np.float64)
+        for i in range(n_s):
+            for c in range(n_c):
+                dists[i, c] = _dp_single(X_seq_tw_z[i], templates[c], tw)
+        return dists
 
     def _predict_batch_arrays(
         self,
@@ -511,9 +631,11 @@ class LiveCropPredictor:
         use_prithvi: bool,
         compute_twdtw_ref: bool = False,
     ) -> tuple[np.ndarray, np.ndarray, float, str, np.ndarray | None]:
-        """Vectorized inference across all 10 selectable models (Prithvi ON or OFF)."""
+        """Vectorized inference across selectable models (auto-downgrades gracefully on CPU)."""
         if model_name not in SUPPORTED_MODELS:
             raise ValueError(f"Unsupported model '{model_name}'. Choose one of {SUPPORTED_MODELS}.")
+        if use_prithvi and (emb is None or not self.prithvi_available):
+            use_prithvi = False
 
         X_ts = np.nan_to_num(X_ts, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
         X_seq = np.nan_to_num(X_seq, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
@@ -808,12 +930,84 @@ class LiveCropPredictor:
             "date_range": feat_bundle["date_range"],
         }
 
+    def fetch_precomputed_mandya_features(
+        self,
+        lat: float,
+        lon: float,
+        start_date: str = DEFAULT_START_DATE,
+        end_date: str = DEFAULT_END_DATE,
+    ) -> dict[str, Any]:
+        """Instant cloud-safe fallback using nearest pre-extracted Mandya GT field time series."""
+        t0 = time.perf_counter()
+        parquet_p = DEPLOY_DIR / "mandya_gt_timeseries.parquet"
+        if not parquet_p.exists():
+            raise FileNotFoundError(
+                f"Precomputed Mandya fallback missing at {parquet_p}, and GEE credentials are not configured."
+            )
+        df = pd.read_parquet(parquet_p)
+        d2 = (df["lat"].to_numpy(dtype=np.float64) - float(lat)) ** 2 + (
+            df["lon"].to_numpy(dtype=np.float64) - float(lon)
+        ) ** 2
+        best_idx = int(np.argmin(d2))
+        row = df.iloc[best_idx]
+
+        windows = build_dynamic_24_windows(start_date, end_date)
+        mid_doys = np.array([w[3] for w in windows], dtype=np.int32)
+        mid_days = np.array([w[4] for w in windows], dtype=np.float64)
+
+        curves: dict[str, np.ndarray] = {}
+        stats: dict[str, float] = {}
+        valid_counts: dict[str, int] = {}
+        for idx_name in ALL_INDICES:
+            arr = np.array([float(row[f"{idx_name}_t{t:02d}"]) for t in range(N_STEPS)], dtype=np.float64)
+            curves[idx_name] = arr.astype(np.float32)
+            valid_counts[idx_name] = N_STEPS
+            for t in range(N_STEPS):
+                stats[f"{idx_name}_t{t:02d}"] = float(arr[t])
+            vmin, vmax = float(arr.min()), float(arr.max())
+            stats[f"{idx_name}_min"] = vmin
+            stats[f"{idx_name}_max"] = vmax
+            stats[f"{idx_name}_mean"] = float(arr.mean())
+            stats[f"{idx_name}_std"] = float(arr.std(ddof=0))
+            stats[f"{idx_name}_amplitude"] = vmax - vmin
+            stats[f"{idx_name}_auc"] = float(np.trapezoid(arr, x=mid_days))
+            stats[f"{idx_name}_peak_doy"] = float(mid_doys[int(np.argmax(arr))])
+
+        X_ts = np.array([[stats[col] for col in self.ts_feature_cols]], dtype=np.float32)
+        X_seq = np.stack([curves[idx] for idx in ALL_INDICES], axis=-1)[None, :, :].astype(np.float32)
+        ts_payload = {
+            "dates": [w[5] for w in windows],
+            "elapsed_days": [round(float(w[4]), 1) for w in windows],
+            "NDVI": [round(float(v), 4) for v in curves["NDVI"]],
+            "EVI": [round(float(v), 4) for v in curves["EVI"]],
+            "SAVI": [round(float(v), 4) for v in curves["SAVI"]],
+            "RVI": [round(float(v), 4) for v in curves["RVI"]],
+            "BR": [round(float(v), 4) for v in curves["BR"]],
+            "raw_valid_steps": valid_counts,
+        }
+        return {
+            "X_ts": X_ts,
+            "X_seq": X_seq,
+            "emb": None,
+            "ts_payload": ts_payload,
+            "location": {
+                "lat": round(float(row["lat"]), 6),
+                "lon": round(float(row["lon"]), 6),
+                "sample_id": int(row["sample_id"]),
+                "matched_gt_crop": str(row["true_crop"]),
+            },
+            "date_range": {"start_date": start_date, "end_date": end_date},
+            "t_s1s2_sec": round(time.perf_counter() - t0, 3),
+            "t_chip_sec": 0.0,
+            "source": "precomputed_mandya_fallback",
+        }
+
     def compare_all_models_from_features(
         self, feat_bundle: dict[str, Any], use_prithvi: bool = True
     ) -> list[dict[str, Any]]:
-        """Score ALL 10 models on cached satellite features (<0.5s warm) for side-by-side comparison."""
+        """Score available models on cached satellite features for side-by-side comparison."""
         rows: list[dict[str, Any]] = []
-        for mname in SUPPORTED_MODELS:
+        for mname in self.available_models:
             res = self.predict_from_features(feat_bundle, model_name=mname, use_prithvi=use_prithvi)
             t3 = res["top3_crops"]
             rows.append(

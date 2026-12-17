@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import random
 import time
 from pathlib import Path
-from typing import Callable, TypeVar
+from typing import Any, Callable, TypeVar
 
 import ee
 import geopandas as gpd
@@ -25,15 +26,60 @@ KARNATAKA_BOUNDS = (74.0, 11.5, 78.0, 18.8)
 T = TypeVar("T")
 
 
-def init_gee() -> str:
-    """Load GEE_PROJECT_ID from .env and initialize the High-Volume Endpoint."""
+def _read_gee_config() -> tuple[str, Any | None]:
+    """Read GEE_PROJECT_ID and optional service account credentials from env or st.secrets."""
     load_dotenv(PROJECT_ROOT / ".env")
     project_id = os.environ.get("GEE_PROJECT_ID", "").strip()
+    sa_raw: Any | None = os.environ.get("GEE_SERVICE_ACCOUNT_JSON", "").strip() or None
+
+    try:
+        import streamlit as st
+
+        secrets = getattr(st, "secrets", None)
+        if secrets is not None:
+            if not project_id:
+                if "GEE_PROJECT_ID" in secrets:
+                    project_id = str(secrets["GEE_PROJECT_ID"]).strip()
+                elif "gee" in secrets and "project_id" in secrets["gee"]:
+                    project_id = str(secrets["gee"]["project_id"]).strip()
+            if sa_raw is None:
+                if "GEE_SERVICE_ACCOUNT_JSON" in secrets:
+                    sa_raw = secrets["GEE_SERVICE_ACCOUNT_JSON"]
+                elif "gee_service_account" in secrets:
+                    sa_raw = dict(secrets["gee_service_account"])
+    except Exception:
+        pass
+
+    return project_id, sa_raw
+
+
+def has_gee_credentials() -> bool:
+    """Return True if a GEE project ID is configured (plus service account JSON or local token)."""
+    project_id, sa_raw = _read_gee_config()
+    if not project_id:
+        return False
+    if sa_raw is not None:
+        return True
+    cred_file = Path.home() / ".config" / "earthengine" / "credentials"
+    return cred_file.exists()
+
+
+def init_gee() -> str:
+    """Load GEE credentials from st.secrets or .env and initialize the High-Volume Endpoint."""
+    project_id, sa_raw = _read_gee_config()
     if not project_id:
         raise RuntimeError(
-            "GEE_PROJECT_ID is missing. Define it in .env before running GEE scripts."
+            "GEE_PROJECT_ID is missing. Add it to .env locally or Streamlit Secrets (`GEE_PROJECT_ID` & `GEE_SERVICE_ACCOUNT_JSON`)."
         )
-    ee.Initialize(project=project_id, opt_url=HIGH_VOLUME_ENDPOINT)
+    if sa_raw is not None:
+        sa_info = json.loads(sa_raw) if isinstance(sa_raw, str) else dict(sa_raw)
+        sa_email = sa_info.get("client_email", "")
+        if not sa_email:
+            raise RuntimeError("GEE service account credentials missing 'client_email'.")
+        credentials = ee.ServiceAccountCredentials(sa_email, key_data=json.dumps(sa_info))
+        ee.Initialize(credentials=credentials, project=project_id, opt_url=HIGH_VOLUME_ENDPOINT)
+    else:
+        ee.Initialize(project=project_id, opt_url=HIGH_VOLUME_ENDPOINT)
     ee.data.setDeadline(120_000)
     session = ee.data._get_state().requests_session
     if session is not None:
