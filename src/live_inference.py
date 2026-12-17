@@ -1,27 +1,17 @@
-"""Live GEE + Prithvi-EO-2.0-600M Inference Engine (10 Selectable Models & Batch Polygon Upload).
+"""Live GEE + Prithvi-EO-2.0-600M Inference Engine (Lazy-Loaded, 10 Selectable Models).
 
-Supports live predictions for:
-  - Single point (lat, lon)
-  - Polygon GeoJSON / bounding box
-  - Uploaded vector files (.geojson, .json, .gpkg, .kml, zipped .shp) up to 100 polygons
-
-10 Selectable Models (each working seamlessly with Prithvi Fusion ON or OFF):
-  1. Ensemble (LightGBM + XGBoost)
-  2. LightGBM
-  3. XGBoost
-  4. RBF-SVM
-  5. TempCNN (1D-CNN)
-  6. 1D-ResNet
-  7. InceptionTime
-  8. L-TAE (Temporal Attention)
-  9. BiGRU + Attention
-  10. TWDTW (Time-Weighted DTW)
+Designed for <0.2s cold import & instant per-model switching:
+  - Heavy backends (`torch`, `terratorch`, `numba`, `lightgbm`, `xgboost`, `ee`, `geopandas`)
+    are imported lazily only when requested.
+  - Supports all 10 models (with Prithvi-EO-2.0-600M-TL fusion ON or OFF), single points,
+    polygons, bounding boxes, and batch vector files (.geojson, .json, .gpkg, .kml, zipped .shp).
 """
 
 from __future__ import annotations
 
 import importlib
 import json
+import shutil
 import sys
 import threading
 import time
@@ -31,31 +21,12 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-import ee
-import geopandas as gpd
-import joblib
 import numpy as np
 import pandas as pd
-import torch
-import torch.nn.functional as F
-from pyproj import Transformer
-from scipy.signal import savgol_filter
-from shapely import force_2d
-from shapely.geometry import Point, box, mapping, shape
-from shapely.ops import transform as shp_transform
-from sklearn.metrics import accuracy_score, f1_score
 
 SRC_DIR = Path(__file__).resolve().parent
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
-
-gee_common = importlib.import_module("gee_common")
-harmonize_mod = importlib.import_module("01_harmonize_gt")
-s1s2_mod = importlib.import_module("02_gee_extract_s1_s2")
-chips_mod = importlib.import_module("02b_gee_extract_prithvi_chips")
-prithvi_mod = importlib.import_module("03_extract_prithvi_embeddings")
-dl_mod = importlib.import_module("05_train_dl_and_svm")
-tw_mod = importlib.import_module("06_run_twdtw")
 
 PROJECT_ROOT = SRC_DIR.parent
 BUNDLE_DIR = PROJECT_ROOT / "outputs" / "models" / "live_bundle"
@@ -87,6 +58,17 @@ DL_NAME_MAP = {
     "L-TAE (Temporal Attention)": "ltae",
     "BiGRU + Attention": "bigru_attn",
 }
+
+_MOD_CACHE: dict[str, Any] = {}
+_MOD_LOCK = threading.Lock()
+
+
+def _lazy_src(name: str) -> Any:
+    """Thread-safe lazy importer for sibling modules in src/."""
+    with _MOD_LOCK:
+        if name not in _MOD_CACHE:
+            _MOD_CACHE[name] = importlib.import_module(name)
+        return _MOD_CACHE[name]
 
 
 def build_dynamic_24_windows(start_date_str: str, end_date_str: str) -> list[tuple[int, str, str, int, float, str]]:
@@ -135,6 +117,8 @@ def _smooth_single_timeseries(
     windows: list[tuple[int, str, str, int, float, str]],
 ) -> tuple[dict[str, np.ndarray], dict[str, float], dict[str, int]]:
     """Interpolate cloud gaps linearly, apply Savitzky-Golay filter, and compute 35 phenology stats."""
+    from scipy.signal import savgol_filter
+
     x_steps = np.arange(N_STEPS, dtype=np.float64)
     mid_doys = np.array([w[3] for w in windows], dtype=np.int32)
     mid_days = np.array([w[4] for w in windows], dtype=np.float64)
@@ -142,7 +126,6 @@ def _smooth_single_timeseries(
     curves: dict[str, np.ndarray] = {}
     stats: dict[str, float] = {}
     valid_counts: dict[str, int] = {}
-
     default_baselines = {"RVI": 0.45, "BR": 0.22, "NDVI": 0.35, "EVI": 0.25, "SAVI": 0.25}
 
     for idx_name in ALL_INDICES:
@@ -177,8 +160,11 @@ def _smooth_single_timeseries(
     return curves, stats, valid_counts
 
 
-def load_uploaded_vector_gdf(file_path: Path) -> gpd.GeoDataFrame:
+def load_uploaded_vector_gdf(file_path: Path) -> Any:
     """Load .geojson / .json / .gpkg / .kml / zipped .shp into clean WGS84 2D GeoDataFrame."""
+    import geopandas as gpd
+    from shapely import force_2d
+
     suffix = file_path.suffix.lower()
     if suffix == ".zip":
         extract_dir = file_path.parent / "_unzipped"
@@ -205,13 +191,12 @@ def load_uploaded_vector_gdf(file_path: Path) -> gpd.GeoDataFrame:
     gdf["geometry"] = gdf["geometry"].apply(lambda g: force_2d(g.make_valid() if not g.is_valid else g))
     for col in gdf.columns:
         if col != "geometry" and (pd.api.types.is_datetime64_any_dtype(gdf[col]) or gdf[col].dtype == object):
-            # Convert pandas Timestamp / date values to ISO strings so .to_json() never fails
-            if any(isinstance(v, (pd.Timestamp,)) for v in gdf[col].dropna().head(5)):
+            if any(isinstance(v, pd.Timestamp) for v in gdf[col].dropna().head(5)):
                 gdf[col] = gdf[col].astype(str)
     return gdf
 
 
-def detect_gt_label_column(gdf: gpd.GeoDataFrame) -> str | None:
+def detect_gt_label_column(gdf: Any) -> str | None:
     """Detect optional existing ground-truth crop column in an uploaded polygon file."""
     candidates = ("Crop_Name1", "Crop_Name", "Crop_name", "CropName", "cropName", "Name", "crop_label", "true_crop", "crop")
     for col in candidates:
@@ -221,14 +206,15 @@ def detect_gt_label_column(gdf: gpd.GeoDataFrame) -> str | None:
 
 
 class LiveCropPredictor:
-    """Thread-safe production inference engine across all 10 models & Prithvi-EO-2.0-600M fusion."""
+    """Fast lazy-loading production inference engine across all 10 models & Prithvi-EO-2.0-600M."""
 
     def __init__(self, bundle_dir: Path = BUNDLE_DIR) -> None:
         self.bundle_dir = bundle_dir
         self._lock = threading.Lock()
         self._gee_ready = False
-        self._prithvi_backbone: torch.nn.Module | None = None
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self._prithvi_backbone: Any = None
+        self._device: Any = None
+        self._cuda_hint = shutil.which("nvidia-smi") is not None
 
         meta_path = bundle_dir / "label_encoder.json"
         if not meta_path.exists():
@@ -254,30 +240,56 @@ class LiveCropPredictor:
         self.tw_beta = float(tw["beta"])
         self.tw_tau_bin = float(tw["tau_bin"])
         self.tw_tau_mc = float(tw["tau_mc"])
-        self.tw_weights = tw_mod.compute_logistic_time_weights(self.elapsed_days.astype(np.float64), self.tw_alpha, self.tw_beta)
+        dt = np.abs(self.elapsed_days.astype(np.float64)[:, None] - self.elapsed_days.astype(np.float64)[None, :])
+        self.tw_weights = 1.0 / (1.0 + np.exp(-self.tw_alpha * (dt - self.tw_beta)))
 
-        self.prithvi_scaler = joblib.load(bundle_dir / "prithvi_scaler.joblib")
-        self.prithvi_pca_mc = joblib.load(bundle_dir / "prithvi_pca.joblib")
-        bin_pca_path = bundle_dir / "prithvi_pca_binary.joblib"
-        self.prithvi_pca_bin = joblib.load(bin_pca_path) if bin_pca_path.exists() else self.prithvi_pca_mc
-
-        # Lazy caches for joblib & PyTorch models across all 10 architectures
         self._sklearn_cache: dict[str, Any] = {}
-        self._dl_cache: dict[tuple[str, str], torch.nn.Module] = {}
+        self._dl_cache: dict[tuple[str, str], Any] = {}
+        self._to_utm: Any = None
+        self._to_wgs: Any = None
 
-        self.to_utm = Transformer.from_crs("EPSG:4326", gee_common.METRIC_CRS, always_xy=True)
-        self.to_wgs = Transformer.from_crs(gee_common.METRIC_CRS, "EPSG:4326", always_xy=True)
+    @property
+    def device_label(self) -> str:
+        """Return 'CUDA' or 'CPU' without forcing heavy PyTorch import at UI startup."""
+        if self._device is not None:
+            return str(self._device).upper()
+        return "CUDA" if self._cuda_hint else "CPU"
+
+    @property
+    def device(self) -> Any:
+        if self._device is None:
+            import torch
+
+            self._device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        return self._device
+
+    @property
+    def to_utm(self) -> Any:
+        if self._to_utm is None:
+            from pyproj import Transformer
+
+            self._to_utm = Transformer.from_crs("EPSG:4326", _lazy_src("gee_common").METRIC_CRS, always_xy=True)
+        return self._to_utm
+
+    @property
+    def to_wgs(self) -> Any:
+        if self._to_wgs is None:
+            from pyproj import Transformer
+
+            self._to_wgs = Transformer.from_crs(_lazy_src("gee_common").METRIC_CRS, "EPSG:4326", always_xy=True)
+        return self._to_wgs
 
     def _get_sklearn_model(self, filename: str) -> Any:
         with self._lock:
             if filename not in self._sklearn_cache:
+                import joblib
+
                 path = self.bundle_dir / filename
                 if not path.exists():
                     raise FileNotFoundError(
                         f"Missing model artifact {path}. Run `python src/10_train_live_production.py --complete-bundle`."
                     )
                 model = joblib.load(path)
-                # Force single-thread CPU inference for low-latency live predictions & clean exit
                 if hasattr(model, "set_params"):
                     params = model.get_params(deep=False)
                     if "n_jobs" in params:
@@ -287,10 +299,13 @@ class LiveCropPredictor:
                 self._sklearn_cache[filename] = model
             return self._sklearn_cache[filename]
 
-    def _get_dl_model(self, dl_arch: str, task: str) -> torch.nn.Module:
+    def _get_dl_model(self, dl_arch: str, task: str) -> Any:
         key = (dl_arch, task)
         with self._lock:
             if key not in self._dl_cache:
+                import torch
+
+                dl_mod = _lazy_src("05_train_dl_and_svm")
                 ckpt_path = self.bundle_dir / f"s1s2_{dl_arch}_{task}.pt"
                 if not ckpt_path.exists():
                     raise FileNotFoundError(
@@ -306,23 +321,28 @@ class LiveCropPredictor:
     def _ensure_gee(self) -> None:
         with self._lock:
             if not self._gee_ready:
-                gee_common.init_gee()
+                _lazy_src("gee_common").init_gee()
                 self._gee_ready = True
 
-    def _ensure_prithvi_backbone(self) -> torch.nn.Module:
+    def _ensure_prithvi_backbone(self) -> Any:
         with self._lock:
             if self._prithvi_backbone is None:
+                prithvi_mod = _lazy_src("03_extract_prithvi_embeddings")
                 self._prithvi_backbone = prithvi_mod.load_prithvi_backbone(self.device)
             return self._prithvi_backbone
 
     def _fetch_s1_single(
         self,
-        ee_geom: ee.Geometry,
-        roi_bounds: ee.Geometry,
+        ee_geom: Any,
+        roi_bounds: Any,
         windows: list[tuple[int, str, str, int, float, str]],
         reduce_scale: float,
     ) -> dict[str, list[float | None]]:
         """Query 24-step S1 RVI & BR polygon means over [start_date, end_date)."""
+        import ee
+
+        gee_common = _lazy_src("gee_common")
+        s1s2_mod = _lazy_src("02_gee_extract_s1_s2")
         s1_col = (
             ee.ImageCollection("COPERNICUS/S1_GRD")
             .filterBounds(roi_bounds)
@@ -340,29 +360,26 @@ class LiveCropPredictor:
             for t_idx, w_start, w_end, _, _, _ in windows
         ]
         stacked = ee.Image.cat(imgs).toFloat()
-
         props = gee_common.retry_with_backoff(
             lambda: stacked.reduceRegion(
-                reducer=ee.Reducer.mean(),
-                geometry=ee_geom,
-                scale=reduce_scale,
-                maxPixels=1_000_000,
-                bestEffort=True,
+                reducer=ee.Reducer.mean(), geometry=ee_geom, scale=reduce_scale, maxPixels=1_000_000, bestEffort=True
             ).getInfo(),
-            max_retries=3,
-            base_delay=1.5,
-            label="live S1 reduceRegion",
+            max_retries=3, base_delay=1.5, label="live S1 reduceRegion",
         ) or {}
         return {idx_name: [props.get(f"{idx_name}_t{t:02d}") for t in range(N_STEPS)] for idx_name in S1_INDICES}
 
     def _fetch_s2_single(
         self,
-        ee_geom: ee.Geometry,
-        roi_bounds: ee.Geometry,
+        ee_geom: Any,
+        roi_bounds: Any,
         windows: list[tuple[int, str, str, int, float, str]],
         reduce_scale: float,
     ) -> dict[str, list[float | None]]:
         """Query 24-step S2 NDVI, EVI & SAVI polygon means with Cloud Score+ cs_cdf >= 0.60."""
+        import ee
+
+        gee_common = _lazy_src("gee_common")
+        s1s2_mod = _lazy_src("02_gee_extract_s1_s2")
         span_start, span_end = windows[0][1], windows[-1][2]
         s2_col = (
             ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
@@ -383,65 +400,37 @@ class LiveCropPredictor:
             for t_idx, w_start, w_end, _, _, _ in windows
         ]
         stacked = ee.Image.cat(imgs).toFloat()
-
         props = gee_common.retry_with_backoff(
             lambda: stacked.reduceRegion(
-                reducer=ee.Reducer.mean(),
-                geometry=ee_geom,
-                scale=reduce_scale,
-                maxPixels=1_000_000,
-                bestEffort=True,
+                reducer=ee.Reducer.mean(), geometry=ee_geom, scale=reduce_scale, maxPixels=1_000_000, bestEffort=True
             ).getInfo(),
-            max_retries=3,
-            base_delay=1.5,
-            label="live S2 reduceRegion",
+            max_retries=3, base_delay=1.5, label="live S2 reduceRegion",
         ) or {}
         return {idx_name: [props.get(f"{idx_name}_t{t:02d}") for t in range(N_STEPS)] for idx_name in S2_INDICES}
 
-    def _build_live_prithvi_stack(
-        self, roi: ee.Geometry, bimonthly_wins: list[tuple[str, str]]
-    ) -> ee.Image:
-        """Build 36-band (6 timestamps x 6 bands) int16 S2 stack for arbitrary ROI & date windows."""
-        images: list[ee.Image] = []
+    def _build_live_prithvi_stack(self, roi: Any, bimonthly_wins: list[tuple[str, str]]) -> Any:
+        import ee
+
+        gee_common = _lazy_src("gee_common")
+        chips_mod = _lazy_src("02b_gee_extract_prithvi_chips")
+        images: list[Any] = []
         for t_idx, (w_start, w_end) in enumerate(bimonthly_wins):
             masked_col = gee_common.build_s2_cloud_masked_collection(
-                start_date=w_start,
-                end_date=w_end,
-                roi=roi,
-                cs_threshold=chips_mod.CS_CDF_THRESHOLD,
-                bands=chips_mod.PRITHVI_BANDS,
+                start_date=w_start, end_date=w_end, roi=roi, cs_threshold=chips_mod.CS_CDF_THRESHOLD, bands=chips_mod.PRITHVI_BANDS
             )
-            empty_masked = (
-                ee.Image.constant([0.0] * len(chips_mod.PRITHVI_BANDS))
-                .selfMask()
-                .toFloat()
-                .rename(chips_mod.PRITHVI_BANDS)
-            )
-            median_img = (
-                ee.ImageCollection.fromImages([empty_masked])
-                .merge(masked_col)
-                .median()
-                .select(chips_mod.PRITHVI_BANDS)
-            )
-            quantized = (
-                median_img.round()
-                .clamp(0, 10000)
-                .unmask(-1)
-                .toInt16()
-                .rename([f"t{t_idx}_{b}" for b in chips_mod.PRITHVI_BANDS])
-            )
+            empty_masked = ee.Image.constant([0.0] * len(chips_mod.PRITHVI_BANDS)).selfMask().toFloat().rename(chips_mod.PRITHVI_BANDS)
+            median_img = ee.ImageCollection.fromImages([empty_masked]).merge(masked_col).median().select(chips_mod.PRITHVI_BANDS)
+            quantized = median_img.round().clamp(0, 10000).unmask(-1).toInt16().rename([f"t{t_idx}_{b}" for b in chips_mod.PRITHVI_BANDS])
             images.append(quantized)
         return ee.Image.cat(images)
 
     def _fetch_single_chip_from_stack(
-        self,
-        stacked_img: ee.Image,
-        cx_utm: float,
-        cy_utm: float,
-        bimonthly_wins: list[tuple[str, str]],
-        label: str = "live Prithvi chip",
+        self, stacked_img: Any, cx_utm: float, cy_utm: float, bimonthly_wins: list[tuple[str, str]], label: str = "live Prithvi chip"
     ) -> np.ndarray:
-        """Download and cloud-fill a single 32x32x6x6 chip from an ee.Image stack."""
+        import ee
+
+        gee_common = _lazy_src("gee_common")
+        chips_mod = _lazy_src("02b_gee_extract_prithvi_chips")
         half_extent = (chips_mod.CHIP_SIZE * 10.0) / 2.0
         request = {
             "expression": stacked_img,
@@ -449,12 +438,8 @@ class LiveCropPredictor:
             "grid": {
                 "dimensions": {"width": chips_mod.CHIP_SIZE, "height": chips_mod.CHIP_SIZE},
                 "affineTransform": {
-                    "scaleX": 10.0,
-                    "shearX": 0.0,
-                    "translateX": float(cx_utm - half_extent),
-                    "shearY": 0.0,
-                    "scaleY": -10.0,
-                    "translateY": float(cy_utm + half_extent),
+                    "scaleX": 10.0, "shearX": 0.0, "translateX": float(cx_utm - half_extent),
+                    "shearY": 0.0, "scaleY": -10.0, "translateY": float(cy_utm + half_extent),
                 },
                 "crsCode": gee_common.METRIC_CRS,
             },
@@ -473,15 +458,10 @@ class LiveCropPredictor:
         return chip
 
     def _fetch_prithvi_chip_live(
-        self,
-        cx_utm: float,
-        cy_utm: float,
-        lat: float,
-        lon: float,
-        start_date_str: str,
-        end_date_str: str,
+        self, cx_utm: float, cy_utm: float, lat: float, lon: float, start_date_str: str, end_date_str: str
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Download 1 x 6 x 6 x 32 x 32 chip centered on (cx_utm, cy_utm)."""
+        import ee
+
         bimonthly_wins, years, doys = build_dynamic_bimonthly_windows(start_date_str, end_date_str)
         roi = ee.Geometry.Point([lon, lat]).buffer(600.0).bounds()
         stacked_img = self._build_live_prithvi_stack(roi, bimonthly_wins)
@@ -491,13 +471,11 @@ class LiveCropPredictor:
         return chip[None, ...], temporal_coords, location_coords
 
     def _compute_prithvi_embeddings(
-        self,
-        chips: np.ndarray,
-        temporal_coords: np.ndarray,
-        location_coords: np.ndarray,
-        batch_size: int = 16,
+        self, chips: np.ndarray, temporal_coords: np.ndarray, location_coords: np.ndarray, batch_size: int = 16
     ) -> np.ndarray:
-        """Run local CUDA FP16 Prithvi-EO-2.0-600M-TL inference on (N, 6, 6, 32, 32)."""
+        import torch
+
+        prithvi_mod = _lazy_src("03_extract_prithvi_embeddings")
         model = self._ensure_prithvi_backbone()
         mean_t = torch.tensor(prithvi_mod.HLS_MEAN, device=self.device, dtype=torch.float32).view(1, 6, 1, 1, 1)
         std_t = torch.tensor(prithvi_mod.HLS_STD, device=self.device, dtype=torch.float32).view(1, 6, 1, 1, 1)
@@ -518,6 +496,12 @@ class LiveCropPredictor:
             out[pos:end] = prithvi_mod.pool_encoder_tokens(feats[-1])
         return out
 
+    def _compute_twdtw_dists(self, X_seq: np.ndarray) -> np.ndarray:
+        """Compute (N, C) TWDTW distances lazily via Numba JIT or pure numpy fallback."""
+        X_seq_tw_z = (X_seq.astype(np.float64) - self.tw_mean) / self.tw_std
+        tw_mod = _lazy_src("06_run_twdtw")
+        return tw_mod.compute_twdtw_distance_matrix(X_seq_tw_z, self.tw_templates, self.tw_weights)
+
     def _predict_batch_arrays(
         self,
         X_ts: np.ndarray,
@@ -525,30 +509,35 @@ class LiveCropPredictor:
         emb: np.ndarray | None,
         model_name: str,
         use_prithvi: bool,
-    ) -> tuple[np.ndarray, np.ndarray, float, str, np.ndarray]:
-        """Vectorized inference across all 10 selectable models (Prithvi ON or OFF).
-
-        Returns:
-          (p_bin (N,), p_mc (N, C), thresh_bin, mode_badge, twdtw_dists (N, C))
-        """
+        compute_twdtw_ref: bool = False,
+    ) -> tuple[np.ndarray, np.ndarray, float, str, np.ndarray | None]:
+        """Vectorized inference across all 10 selectable models (Prithvi ON or OFF)."""
         if model_name not in SUPPORTED_MODELS:
             raise ValueError(f"Unsupported model '{model_name}'. Choose one of {SUPPORTED_MODELS}.")
 
         X_ts = np.nan_to_num(X_ts, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
         X_seq = np.nan_to_num(X_seq, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
 
-        # Always compute TWDTW distances for interpretability / nearest reference crop
-        X_seq_tw_z = (X_seq.astype(np.float64) - self.tw_mean) / self.tw_std
-        tw_dists = tw_mod.compute_twdtw_distance_matrix(X_seq_tw_z, self.tw_templates, self.tw_weights)
+        tw_dists = (
+            self._compute_twdtw_dists(X_seq)
+            if (compute_twdtw_ref or model_name == "TWDTW (Time-Weighted DTW)")
+            else None
+        )
 
         emb_pca_bin = None
         emb_pca_mc = None
         if use_prithvi and emb is not None:
-            emb_scaled = self.prithvi_scaler.transform(emb)
-            emb_pca_bin = self.prithvi_pca_bin.transform(emb_scaled).astype(np.float32)
-            emb_pca_mc = self.prithvi_pca_mc.transform(emb_scaled).astype(np.float32)
+            sc_p = self._get_sklearn_model("prithvi_scaler.joblib")
+            pca_mc = self._get_sklearn_model("prithvi_pca.joblib")
+            pca_bin = (
+                self._get_sklearn_model("prithvi_pca_binary.joblib")
+                if (self.bundle_dir / "prithvi_pca_binary.joblib").exists()
+                else pca_mc
+            )
+            emb_scaled = sc_p.transform(emb)
+            emb_pca_bin = pca_bin.transform(emb_scaled).astype(np.float32)
+            emb_pca_mc = pca_mc.transform(emb_scaled).astype(np.float32)
 
-        # Dispatch cleanly across the 10 models
         if model_name in {"Ensemble (LightGBM + XGBoost)", "LightGBM", "XGBoost", "RBF-SVM"}:
             if use_prithvi and emb_pca_bin is not None and emb_pca_mc is not None:
                 X_b = np.hstack([X_ts, emb_pca_bin])
@@ -582,12 +571,19 @@ class LiveCropPredictor:
                 p_bin = self._get_sklearn_model(f"{prefix}_svm_binary.joblib").predict_proba(X_b)[:, 1]
                 p_mc = self._get_sklearn_model(f"{prefix}_svm_multiclass.joblib").predict_proba(X_m)
         else:
-            # Temporal Models (TempCNN, 1D-ResNet, InceptionTime, L-TAE, BiGRU+Attn, TWDTW)
             if model_name == "TWDTW (Time-Weighted DTW)":
-                d_sc, d_non_sc, _ = tw_mod.split_binary_distances(tw_dists, self.sugarcane_idx)
-                p_bin_seq = tw_mod.softmax_negative_distances(np.column_stack([d_non_sc, d_sc]), self.tw_tau_bin)[:, 1]
-                p_mc_seq = tw_mod.softmax_negative_distances(tw_dists, self.tw_tau_mc)
+                from scipy.special import softmax
+
+                assert tw_dists is not None
+                d_sc = tw_dists[:, self.sugarcane_idx]
+                non_sc_idx = [c for c in range(self.n_classes) if c != self.sugarcane_idx]
+                d_non_sc = tw_dists[:, non_sc_idx].min(axis=1)
+                p_bin_seq = softmax(-np.column_stack([d_non_sc, d_sc]) / self.tw_tau_bin, axis=1)[:, 1]
+                p_mc_seq = softmax(-tw_dists / self.tw_tau_mc, axis=1)
             else:
+                import torch
+                import torch.nn.functional as F
+
                 dl_arch = DL_NAME_MAP[model_name]
                 X_seq_s = ((X_seq - self.seq_mean) / self.seq_std).astype(np.float32)
                 net_bin = self._get_dl_model(dl_arch, "binary")
@@ -602,7 +598,6 @@ class LiveCropPredictor:
                 emb_head_m = self._get_sklearn_model("prithvi_emb_head_multiclass.joblib")
                 p_bin_emb = emb_head_b.predict_proba(emb_pca_mc)[:, 1]
                 p_mc_emb = emb_head_m.predict_proba(emb_pca_mc)
-                # Balanced 0.50 / 0.50 fusion with Prithvi-EO-2.0-600M-TL
                 p_bin = 0.50 * p_bin_seq + 0.50 * p_bin_emb
                 p_mc = 0.50 * p_mc_seq + 0.50 * p_mc_emb
                 thresh_bin = 0.50
@@ -628,6 +623,11 @@ class LiveCropPredictor:
         progress_callback: Any | None = None,
     ) -> dict[str, Any]:
         """Fetch and smooth S1/S2 features + optional Prithvi-600M embedding once for caching."""
+        import ee
+        from shapely import force_2d
+        from shapely.geometry import Point, mapping
+        from shapely.ops import transform as shp_transform
+
         def _notify(msg: str) -> None:
             if progress_callback is not None:
                 progress_callback(msg)
@@ -754,16 +754,24 @@ class LiveCropPredictor:
             feat_bundle.get("emb"),
             model_name=model_name,
             use_prithvi=use_prithvi,
+            compute_twdtw_ref=(model_name == "TWDTW (Time-Weighted DTW)"),
         )
         p_bin = float(p_bin_arr[0])
         p_mc = p_mc_arr[0]
-        tw_dists = tw_dists_mat[0]
-        tw_probs = tw_mod.softmax_negative_distances(tw_dists[None, :], self.tw_tau_mc)[0]
-        tw_order = np.argsort(tw_dists)
-        twdtw_top3 = [
-            {"crop": self.classes[int(idx)], "distance": round(float(tw_dists[int(idx)]), 4), "probability": round(float(tw_probs[int(idx)]), 4)}
-            for idx in tw_order[:3]
-        ]
+
+        twdtw_nearest = ""
+        twdtw_top3: list[dict[str, Any]] = []
+        if tw_dists_mat is not None:
+            from scipy.special import softmax
+
+            tw_dists = tw_dists_mat[0]
+            tw_probs = softmax(-tw_dists / self.tw_tau_mc)
+            tw_order = np.argsort(tw_dists)
+            twdtw_top3 = [
+                {"crop": self.classes[int(idx)], "distance": round(float(tw_dists[int(idx)]), 4), "probability": round(float(tw_probs[int(idx)]), 4)}
+                for idx in tw_order[:3]
+            ]
+            twdtw_nearest = twdtw_top3[0]["crop"]
 
         order = np.argsort(-p_mc)
         top3 = [{"crop": self.classes[int(i)], "probability": round(float(p_mc[int(i)]), 4)} for i in order[:3]]
@@ -793,7 +801,7 @@ class LiveCropPredictor:
             "is_sugarcane_binary": bool(p_bin >= thresh_bin),
             "top3_classes": top3,
             "all_class_probabilities": {c: round(float(p_mc[i]), 5) for i, c in enumerate(self.classes)},
-            "twdtw_nearest_crop": twdtw_top3[0]["crop"],
+            "twdtw_nearest_crop": twdtw_nearest or pred_crop,
             "twdtw_top3": twdtw_top3,
             "phenology_series": feat_bundle["ts_payload"],
             "location": feat_bundle["location"],
@@ -803,7 +811,7 @@ class LiveCropPredictor:
     def compare_all_models_from_features(
         self, feat_bundle: dict[str, Any], use_prithvi: bool = True
     ) -> list[dict[str, Any]]:
-        """Score ALL 10 models on cached satellite features (<0.5s total) for side-by-side comparison."""
+        """Score ALL 10 models on cached satellite features (<0.5s warm) for side-by-side comparison."""
         rows: list[dict[str, Any]] = []
         for mname in SUPPORTED_MODELS:
             res = self.predict_from_features(feat_bundle, model_name=mname, use_prithvi=use_prithvi)
@@ -833,24 +841,17 @@ class LiveCropPredictor:
         """Run end-to-end live GEE + ML/DL/Prithvi prediction for any WGS84 Shapely geometry."""
         t0 = time.perf_counter()
         feat_bundle = self.fetch_features_for_geometry(
-            geom_wgs84,
-            start_date=start_date,
-            end_date=end_date,
-            fetch_prithvi=use_prithvi,
-            progress_callback=progress_callback,
+            geom_wgs84, start_date=start_date, end_date=end_date, fetch_prithvi=use_prithvi, progress_callback=progress_callback
         )
         if progress_callback is not None:
             progress_callback(f"Running {model_name}" + (" + Prithvi-EO-2.0-600M-TL..." if use_prithvi else " (S1 + S2)..."))
         return self.predict_from_features(
-            feat_bundle,
-            model_name=model_name,
-            use_prithvi=use_prithvi,
-            total_elapsed_override=time.perf_counter() - t0,
+            feat_bundle, model_name=model_name, use_prithvi=use_prithvi, total_elapsed_override=time.perf_counter() - t0
         )
 
     def predict_gdf(
         self,
-        gdf: gpd.GeoDataFrame,
+        gdf: Any,
         start_date: str = DEFAULT_START_DATE,
         end_date: str = DEFAULT_END_DATE,
         use_prithvi: bool = True,
@@ -859,6 +860,18 @@ class LiveCropPredictor:
         progress_callback: Any | None = None,
     ) -> dict[str, Any]:
         """Batch live GEE + Prithvi-600M prediction over an uploaded polygon GeoDataFrame (<= 100 polygons)."""
+        import ee
+        import geopandas as gpd
+        from shapely import force_2d
+        from shapely.geometry import Point
+        from shapely.ops import transform as shp_transform
+        from sklearn.metrics import accuracy_score, f1_score
+
+        gee_common = _lazy_src("gee_common")
+        s1s2_mod = _lazy_src("02_gee_extract_s1_s2")
+        chips_mod = _lazy_src("02b_gee_extract_prithvi_chips")
+        harmonize_mod = _lazy_src("01_harmonize_gt")
+
         def _upd(frac: float, msg: str) -> None:
             if progress_callback is not None:
                 progress_callback(min(max(frac, 0.0), 1.0), msg)
@@ -870,7 +883,6 @@ class LiveCropPredictor:
         if len(work_gdf) > max_polygons:
             work_gdf = work_gdf.iloc[:max_polygons].copy()
 
-        # Reproject to WGS84 & UTM 43N for centroids + area_ha
         if work_gdf.crs is None or work_gdf.crs.to_epsg() != 4326:
             work_gdf = work_gdf.to_crs("EPSG:4326")
         utm_gdf = work_gdf.to_crs(gee_common.METRIC_CRS)
@@ -882,7 +894,6 @@ class LiveCropPredictor:
         lon_arr = cent_wgs.x.to_numpy(dtype=np.float64)
         area_ha_arr = (utm_gdf.geometry.area.to_numpy(dtype=np.float64) / 10_000.0).round(3)
 
-        # Build clean GEE reduction geometries (buffer Point geometries 30m in UTM)
         gee_geoms = []
         for idx in range(len(work_gdf)):
             g = force_2d(work_gdf.geometry.iloc[idx])
@@ -892,37 +903,25 @@ class LiveCropPredictor:
                 g = shp_transform(self.to_wgs.transform, Point(cx_arr[idx], cy_arr[idx]).buffer(30.0))
             gee_geoms.append(g)
 
-        batch_gdf = gpd.GeoDataFrame(
-            {"sample_id": np.arange(len(work_gdf), dtype=int)},
-            geometry=gee_geoms,
-            crs="EPSG:4326",
-        )
+        batch_gdf = gpd.GeoDataFrame({"sample_id": np.arange(len(work_gdf), dtype=int)}, geometry=gee_geoms, crs="EPSG:4326")
         windows = build_dynamic_24_windows(start_date, end_date)
         win_ts = [(w[0], w[1], w[2], w[3], w[4]) for w in windows]
         n_poly = len(batch_gdf)
 
         _upd(0.10, f"Querying GEE Sentinel-1 & Sentinel-2 for {n_poly} polygon(s)...")
 
-        # Chunk GEE reduceRegions (up to 25 polygons per request) cleanly in parallel
         chunk_size = 25
         chunks = [batch_gdf.iloc[s : s + chunk_size].copy() for s in range(0, n_poly, chunk_size)]
 
-        def _extract_s1_s2_chunk(sub_gdf: gpd.GeoDataFrame) -> pd.DataFrame:
+        def _extract_s1_s2_chunk(sub_gdf: Any) -> pd.DataFrame:
             fc = s1s2_mod._gdf_to_fc(sub_gdf)
             s1_img, s1_bands = s1s2_mod.build_s1_image(win_ts, fc)
             s2_img, s2_bands = s1s2_mod.build_s2_image(win_ts, fc)
             comb_img = ee.Image.cat([s1_img, s2_img]).toFloat()
             all_b = s1_bands + s2_bands
             info = gee_common.retry_with_backoff(
-                lambda: comb_img.reduceRegions(
-                    collection=fc,
-                    reducer=ee.Reducer.mean(),
-                    scale=10,
-                    tileScale=4,
-                ).getInfo(),
-                max_retries=4,
-                base_delay=2.0,
-                label=f"live batch S1+S2 (n={len(sub_gdf)})",
+                lambda: comb_img.reduceRegions(collection=fc, reducer=ee.Reducer.mean(), scale=10, tileScale=4).getInfo(),
+                max_retries=4, base_delay=2.0, label=f"live batch S1+S2 (n={len(sub_gdf)})",
             )
             recs: list[dict[str, Any]] = []
             for feat in info.get("features", []):
@@ -938,7 +937,7 @@ class LiveCropPredictor:
         with ThreadPoolExecutor(max_workers=min(8, len(chunks))) as ex:
             for i_c, df_c in enumerate(ex.map(_extract_s1_s2_chunk, chunks)):
                 raw_parts.append(df_c)
-                _upd(0.10 + 0.35 * ((i_c + 1) / len(chunks)), f"Extracted S1+S2 time series chunk {i_c + 1}/{len(chunks)}...")
+                _upd(0.10 + 0.35 * ((i_c + 1) / len(chunks)), f"Extracted S1+S2 chunk {i_c + 1}/{len(chunks)}...")
 
         raw_df = pd.concat(raw_parts, ignore_index=True).sort_values("sample_id").reset_index(drop=True)
         X_ts_list: list[np.ndarray] = []
@@ -964,10 +963,8 @@ class LiveCropPredictor:
             bimonthly_wins, years, doys = build_dynamic_bimonthly_windows(start_date, end_date)
             pad_deg = 0.05
             roi_bbox = ee.Geometry.Rectangle([
-                float(lon_arr.min() - pad_deg),
-                float(lat_arr.min() - pad_deg),
-                float(lon_arr.max() + pad_deg),
-                float(lat_arr.max() + pad_deg),
+                float(lon_arr.min() - pad_deg), float(lat_arr.min() - pad_deg),
+                float(lon_arr.max() + pad_deg), float(lat_arr.max() + pad_deg),
             ])
             stacked_img = self._build_live_prithvi_stack(roi_bbox, bimonthly_wins)
             chips = np.empty((n_poly, 6, 6, chips_mod.CHIP_SIZE, chips_mod.CHIP_SIZE), dtype=np.int16)
@@ -1012,7 +1009,6 @@ class LiveCropPredictor:
             top3_texts.append(", ".join([f"{self.classes[int(c)]} ({p_mc_arr[i, int(c)] * 100:.1f}%)" for c in ord_i]))
         out_gdf["top3_probabilities"] = top3_texts
 
-        # Auto-evaluate against existing ground-truth label column if present
         gt_col = detect_gt_label_column(work_gdf)
         gt_metrics: dict[str, Any] | None = None
         if gt_col is not None:
@@ -1045,10 +1041,7 @@ class LiveCropPredictor:
             "mode_used": mode_badge,
             "n_polygons": n_poly,
             "gt_metrics": gt_metrics,
-            "latency_sec": {
-                "total": round(time.perf_counter() - t0, 2),
-                "prithvi_chips_and_emb": round(t_chip_sec, 2),
-            },
+            "latency_sec": {"total": round(time.perf_counter() - t0, 2), "prithvi_chips_and_emb": round(t_chip_sec, 2)},
         }
 
     def predict_point(
@@ -1061,14 +1054,10 @@ class LiveCropPredictor:
         model_name: str = "Ensemble (LightGBM + XGBoost)",
         progress_callback: Any | None = None,
     ) -> dict[str, Any]:
-        """Predict crop class and Sugarcane probability for any (lat, lon)."""
+        from shapely.geometry import Point
+
         return self.predict_geometry(
-            Point(lon, lat),
-            start_date=start_date,
-            end_date=end_date,
-            use_prithvi=use_prithvi,
-            model_name=model_name,
-            progress_callback=progress_callback,
+            Point(lon, lat), start_date=start_date, end_date=end_date, use_prithvi=use_prithvi, model_name=model_name, progress_callback=progress_callback
         )
 
     def predict_bbox(
@@ -1083,14 +1072,10 @@ class LiveCropPredictor:
         model_name: str = "Ensemble (LightGBM + XGBoost)",
         progress_callback: Any | None = None,
     ) -> dict[str, Any]:
-        """Predict dominant crop class over a WGS84 bounding box."""
+        from shapely.geometry import box
+
         return self.predict_geometry(
-            box(min_lon, min_lat, max_lon, max_lat),
-            start_date=start_date,
-            end_date=end_date,
-            use_prithvi=use_prithvi,
-            model_name=model_name,
-            progress_callback=progress_callback,
+            box(min_lon, min_lat, max_lon, max_lat), start_date=start_date, end_date=end_date, use_prithvi=use_prithvi, model_name=model_name, progress_callback=progress_callback
         )
 
     def predict_geojson(
@@ -1102,7 +1087,8 @@ class LiveCropPredictor:
         model_name: str = "Ensemble (LightGBM + XGBoost)",
         progress_callback: Any | None = None,
     ) -> dict[str, Any]:
-        """Predict from a GeoJSON Geometry or Feature / FeatureCollection."""
+        from shapely.geometry import shape
+
         gtype = geojson_obj.get("type")
         if gtype == "FeatureCollection":
             geom_dict = geojson_obj["features"][0]["geometry"]
@@ -1111,12 +1097,7 @@ class LiveCropPredictor:
         else:
             geom_dict = geojson_obj
         return self.predict_geometry(
-            shape(geom_dict),
-            start_date=start_date,
-            end_date=end_date,
-            use_prithvi=use_prithvi,
-            model_name=model_name,
-            progress_callback=progress_callback,
+            shape(geom_dict), start_date=start_date, end_date=end_date, use_prithvi=use_prithvi, model_name=model_name, progress_callback=progress_callback
         )
 
 
@@ -1147,12 +1128,7 @@ def main() -> None:
 
     pred = get_predictor()
     res = pred.predict_point(
-        lat=args.lat,
-        lon=args.lon,
-        start_date=args.start_date,
-        end_date=args.end_date,
-        use_prithvi=not args.no_prithvi,
-        model_name=args.model,
+        lat=args.lat, lon=args.lon, start_date=args.start_date, end_date=args.end_date, use_prithvi=not args.no_prithvi, model_name=args.model
     )
     print(json.dumps(res, indent=2))
 
