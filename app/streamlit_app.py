@@ -62,6 +62,7 @@ MODEL_KEY_MAP = {
     "TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI)": "twdtw_s2",
     "TWDTW (Sentinel-1 + Sentinel-2 Combined)": "twdtw_s1s2",
 }
+ALL_8_MODELS = list(MODEL_KEY_MAP.keys())
 
 st.set_page_config(
     page_title="Mandya Geo-AI Command Center",
@@ -561,7 +562,7 @@ def _sync_model(source_key: str) -> None:
 
 def render_model_config_bar(prefix_key: str) -> str:
     predictor = get_cached_predictor()
-    avail = predictor.available_models
+    avail = ALL_8_MODELS
     active_model = st.session_state["model_choice"]
     if active_model not in avail:
         active_model = avail[0]
@@ -773,9 +774,12 @@ def render_batch_upload_fragment() -> None:
             st.success(f"Loaded **{len(up_gdf)} polygons** from `{uploaded_file.name}` (EPSG:4326). Supports up to 100 polygons per live batch.")
 
             gee_ok = has_gee_ready_cached()
+            can_run_live = batch_model in predictor.available_models
             if not gee_ok:
                 st.info("Live multi-polygon batch extraction requires `GEE_PROJECT_ID` + `GEE_SERVICE_ACCOUNT_JSON` in Streamlit Secrets (previewing uploaded polygons below).")
-            if st.button("Run Live Prediction on Uploaded Polygons", type="primary", width="stretch", disabled=not gee_ok):
+            elif not can_run_live:
+                st.info(f"`{batch_model}` requires PyTorch/CUDA (not installed on Cloud CPU). Select `Prithvi-EO-2.0-600M + XGBoost`, `Prithvi-EO-2.0-600M + LightGBM`, or any `TWDTW` mode for instant Cloud CPU batch inference.")
+            if st.button("Run Live Prediction on Uploaded Polygons", type="primary", width="stretch", disabled=(not gee_ok or not can_run_live)):
                 prog_bar = st.progress(0.0, text="Starting batch live satellite extraction...")
                 try:
                     if batch_prithvi:
@@ -1011,10 +1015,10 @@ def render_validation_dashboard_fragment() -> None:
 def main() -> None:
     predictor = get_cached_predictor()
 
-    if "model_choice" not in st.session_state or st.session_state["model_choice"] not in predictor.available_models:
-        st.session_state["model_choice"] = predictor.available_models[0]
+    if "model_choice" not in st.session_state or st.session_state["model_choice"] not in ALL_8_MODELS:
+        st.session_state["model_choice"] = ALL_8_MODELS[0]
     for mk in ALL_MODEL_WIDGET_KEYS:
-        if mk not in st.session_state or st.session_state[mk] not in predictor.available_models:
+        if mk not in st.session_state or st.session_state[mk] not in ALL_8_MODELS:
             st.session_state[mk] = st.session_state["model_choice"]
     st.session_state["_rendered_app_model"] = st.session_state["model_choice"]
 
@@ -1026,7 +1030,7 @@ def main() -> None:
 
     with st.sidebar:
         st.markdown("## 🛰️ Geo-AI Controls")
-        st.selectbox("Select Classification Model", options=predictor.available_models, key="sidebar_model_select", on_change=_sync_model, args=("sidebar_model_select",))
+        st.selectbox("Select Classification Model", options=ALL_8_MODELS, key="sidebar_model_select", on_change=_sync_model, args=("sidebar_model_select",))
         if not prithvi_ok:
             st.caption(CLOUD_MODE_MSG)
         st.markdown(
