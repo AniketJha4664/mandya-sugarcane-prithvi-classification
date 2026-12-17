@@ -654,6 +654,7 @@ def render_mandya_map_fragment() -> None:
     sc_cnt = int((pts_df["is_sugarcane_pred"] == 1).sum())
     non_sc_cnt = tot_m - sc_cnt
     m_te = pts_df["split"] == "test_20pct"
+    m_hold_bin_oa = float((pts_df.loc[m_te, "is_sugarcane_true"] == pts_df.loc[m_te, "is_sugarcane_pred"]).mean() * 100.0) if m_te.any() else 0.0
     m_hold_oa = accuracy_score(pts_df.loc[m_te, "true_crop"], pts_df.loc[m_te, "predicted_crop"]) if m_te.any() else 0.0
     m_hold_sc_f1 = f1_score(pts_df.loc[m_te, "is_sugarcane_true"], pts_df.loc[m_te, "is_sugarcane_pred"], zero_division=0) if m_te.any() else 0.0
 
@@ -662,7 +663,7 @@ def render_mandya_map_fragment() -> None:
         (mk1, "top-sky", f"Total Mandya Points ({active_model})", f"{tot_m:,}", f"Filtered on Map: {len(sub_df):,} pts"),
         (mk2, "top-emerald", "Predicted Sugarcane", f"{sc_cnt:,}", f"{100.0 * sc_cnt / max(1, tot_m):.1f}% ({active_model})"),
         (mk3, "top-indigo", "Non-Sugarcane / Other Crops", f"{non_sc_cnt:,}", f"{100.0 * non_sc_cnt / max(1, tot_m):.1f}% ({active_model})"),
-        (mk4, "top-gold", f"Mandya 20% Holdout OA (n={int(m_te.sum())})", f"{m_hold_oa * 100:.1f}%", f"Sugarcane F1: {m_hold_sc_f1:.3f} | {active_model}"),
+        (mk4, "top-gold", f"Mandya 20% Holdout Binary OA (n={int(m_te.sum())})", f"{m_hold_bin_oa:.1f}%", f"24-Class OA: {m_hold_oa * 100:.1f}% | Sugarcane F1: {m_hold_sc_f1:.3f} | {active_model}"),
     ]:
         with col_w:
             st.markdown(f"<div class='kpi-card {top_cls}' style='min-height:105px;'><div class='kpi-label'>{lbl}</div><div class='kpi-value'>{val}</div><div class='kpi-sub'>{sub}</div></div>", unsafe_allow_html=True)
