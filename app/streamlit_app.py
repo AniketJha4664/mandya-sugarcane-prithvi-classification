@@ -721,37 +721,26 @@ def render_batch_upload_fragment() -> None:
     from streamlit_folium import st_folium
 
     predictor = get_cached_predictor()
-    st.markdown("### Upload Any Ground-Truth Polygon or GeoTIFF File & Run Live Satellite Prediction")
+    st.markdown("### Upload Any GeoTIFF (.tif / .tiff) & Run Live Satellite Prediction")
     batch_model = render_model_config_bar("tab2")
     batch_prithvi = bool(live_mod.MODEL_SPECS[batch_model]["requires_prithvi"])
 
-    smp_gj = DEPLOY_DIR / "sample_mandya_test.geojson"
     smp_tif = DEPLOY_DIR / "sample_mandya_test.tif"
-    if smp_gj.exists() or smp_tif.exists():
-        st.caption("1-Click Sample Test Files (carved from untouched 20% Holdout Mandya GT & 100m GeoTIFF):")
-        sd1, sd2 = st.columns(2)
-        if smp_gj.exists():
-            sd1.download_button(
-                "Download Sample Mandya Test GeoJSON",
-                data=smp_gj.read_bytes(),
-                file_name="sample_mandya_test.geojson",
-                mime="application/geo+json",
-                width="stretch",
-            )
-        if smp_tif.exists():
-            sd2.download_button(
-                "Download Sample Mandya Test GeoTIFF (.tif)",
-                data=smp_tif.read_bytes(),
-                file_name="sample_mandya_test.tif",
-                mime="image/tiff",
-                width="stretch",
-            )
+    if smp_tif.exists():
+        st.caption("1-Click Sample Test File (carved from untouched 100m Mandya GeoTIFF):")
+        st.download_button(
+            "Download Sample Mandya Test GeoTIFF (.tif)",
+            data=smp_tif.read_bytes(),
+            file_name="sample_mandya_test.tif",
+            mime="image/tiff",
+            width="stretch",
+        )
 
     up_c1, up_c2 = st.columns([1.1, 1.0], gap="large")
     with up_c1:
         uploaded_file = st.file_uploader(
-            "Upload polygon vector or GeoTIFF file (.geojson, .json, .gpkg, .kml, .zip Shapefile, or .tif/.tiff)",
-            type=["geojson", "json", "gpkg", "kml", "zip", "tif", "tiff"], key="batch_polygon_uploader",
+            "Upload GeoTIFF file (.tif / .tiff)",
+            type=["tif", "tiff"], key="batch_polygon_uploader",
         )
     with up_c2:
         bd1, bd2 = st.columns(2)
@@ -1070,7 +1059,7 @@ def main() -> None:
     tab1, tab2, tab3 = st.tabs(
         [
             "Mandya Classification Maps & Points",
-            "Upload GT Polygon / GeoTIFF & Batch Predict",
+            "Upload GeoTIFF & Predict",
             "Model Performance & Complete Analytical Report",
         ]
     )
