@@ -19,7 +19,7 @@ import io
 import json
 import sys
 import tempfile
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -996,6 +996,125 @@ def render_validation_dashboard_fragment() -> None:
             )
 
 
+def render_add_data_retrain_tab() -> None:
+    import zipfile
+
+    ingest_mod = importlib.import_module("12_ingest_and_retrain")
+    st.markdown("### Add New Ground-Truth Data & Retrain Models")
+    st.caption(
+        "Upload new labeled field data (`.zip` Shapefile, `.gpkg`, `.geojson`, `.csv`, or `.tif`) to audit, "
+        "deduplicate (5 m), split 80/20 without leakage, and incrementally retrain all 8 pipelines."
+    )
+
+    up_files = st.file_uploader(
+        "Upload New Training Data (.zip, .gpkg, .geojson, .csv, or .tif — multiple files supported)",
+        type=["zip", "gpkg", "geojson", "json", "csv", "tif", "tiff"],
+        accept_multiple_files=True,
+        key="retrain_data_uploader",
+    )
+
+    if up_files:
+        file_sig = "|".join(f"{f.name}:{f.size}" for f in up_files)
+        if st.session_state.get("retrain_audit_sig") != file_sig:
+            with tempfile.TemporaryDirectory() as tmpd:
+                tmp_paths = []
+                for uf in up_files:
+                    tp = Path(tmpd) / uf.name
+                    tp.write_bytes(uf.getvalue())
+                    tmp_paths.append(tp)
+                try:
+                    st.session_state["retrain_audit"] = ingest_mod.audit_uploaded_files(tmp_paths)
+                    st.session_state["retrain_audit_sig"] = file_sig
+                    st.session_state["retrain_audit_err"] = None
+                except Exception as exc:
+                    st.session_state["retrain_audit"] = None
+                    st.session_state["retrain_audit_err"] = str(exc)
+
+        if st.session_state.get("retrain_audit_err"):
+            st.error(f"Audit failed: {st.session_state['retrain_audit_err']}")
+        elif st.session_state.get("retrain_audit"):
+            aud = st.session_state["retrain_audit"]
+            ak1, ak2, ak3, ak4 = st.columns(4)
+            ak1.markdown(f"<div class='kpi-card top-sky'><div class='kpi-label'>Uploaded Samples</div><div class='kpi-value'>{aud['total_uploaded']:,}</div><div class='kpi-sub'>{len(up_files)} file(s) • EPSG:4326</div></div>", unsafe_allow_html=True)
+            ak2.markdown(f"<div class='kpi-card top-emerald'><div class='kpi-label'>New Unique Samples</div><div class='kpi-value'>{aud['new_unique_count']:,}</div><div class='kpi-sub'>{len(aud['new_counts'])} crop classes detected</div></div>", unsafe_allow_html=True)
+            ak3.markdown(f"<div class='kpi-card top-gold'><div class='kpi-label'>Duplicates Skipped (<=5m)</div><div class='kpi-value'>{aud['duplicate_count']:,}</div><div class='kpi-sub'>Deduplicated vs Existing GT</div></div>", unsafe_allow_html=True)
+            ak4.markdown(f"<div class='kpi-card top-indigo'><div class='kpi-label'>Bounding Box (WGS84)</div><div class='kpi-value' style='font-size:0.95rem;'>{aud['bounds'][1]:.2f}..{aud['bounds'][3]:.2f}N</div><div class='kpi-sub'>{aud['bounds'][0]:.2f}..{aud['bounds'][2]:.2f}E</div></div>", unsafe_allow_html=True)
+
+            # Vibrant Plotly bar chart: Current GT vs Current + New GT class counts
+            all_crops = sorted(set(aud["existing_counts"].keys()) | set(aud["new_counts"].keys()))
+            cur_vals = [int(aud["existing_counts"].get(c, 0)) for c in all_crops]
+            tot_vals = [int(aud["existing_counts"].get(c, 0) + aud["new_counts"].get(c, 0)) for c in all_crops]
+            fig_cmp = go.Figure()
+            fig_cmp.add_trace(go.Bar(x=all_crops, y=cur_vals, name="Current GT", marker_color="#4F46E5"))
+            fig_cmp.add_trace(go.Bar(x=all_crops, y=tot_vals, name="Current + New GT", marker_color="#00C853"))
+            fig_cmp.update_layout(
+                barmode="group",
+                title=dict(text="Class Distribution: Current GT vs. Current + New GT", font=dict(size=13.5, color="#0F172A", family="Space Grotesk")),
+                height=340, paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
+                margin=dict(l=16, r=16, t=44, b=60),
+                xaxis=dict(tickangle=-35, tickfont=dict(color="#0F172A")),
+                yaxis=dict(gridcolor="#E2E8F0", tickfont=dict(color="#0F172A"), title_text="Samples"),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0, font=dict(color="#0F172A")),
+                font={"family": "Plus Jakarta Sans", "color": "#0F172A"},
+            )
+            st.plotly_chart(fig_cmp, width="stretch")
+
+            local_gt_ready = ingest_mod.GT_V2_PATH.exists()
+            gee_ready = has_gee_ready_cached()
+            skip_gee_opt = st.checkbox("Skip GEE extraction (use pre-extracted feature columns in CSV)", value=aud["has_preextracted_ts"], key="retrain_skip_gee")
+
+            if not local_gt_ready:
+                st.info(
+                    "Running in **Streamlit Community Cloud (CPU / no local `data/processed/master_gt_v2.gpkg`)** mode. "
+                    "Download the validated bundle below and run the 1-line command locally on your GPU + GEE workstation:"
+                )
+                buf_zip = io.BytesIO()
+                with zipfile.ZipFile(buf_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+                    for uf in up_files:
+                        zf.writestr(uf.name, uf.getvalue())
+                    zf.writestr("run_retrain.ps1", "python src/12_ingest_and_retrain.py --input " + " ".join(uf.name for uf in up_files) + "\n")
+                st.code("python src/12_ingest_and_retrain.py --input " + " ".join(f"data/raw/user_uploads/{uf.name}" for uf in up_files), language="bash")
+                st.download_button(
+                    "Download Validated Retraining Bundle (.zip)",
+                    data=buf_zip.getvalue(),
+                    file_name="validated_new_gt_bundle.zip",
+                    mime="application/zip",
+                    width="stretch",
+                )
+            else:
+                if not gee_ready and not skip_gee_opt:
+                    st.warning("Local GEE auth not detected — check 'Skip GEE extraction' for pre-extracted CSVs or configure `.env`.")
+                if st.button("Ingest & Retrain Models", type="primary", width="stretch", disabled=(aud["new_unique_count"] == 0)):
+                    ts_dir = ingest_mod.USER_UPLOADS_DIR / datetime.now().strftime("%Y%m%d_%H%M%S")
+                    ts_dir.mkdir(parents=True, exist_ok=True)
+                    saved_paths = []
+                    for uf in up_files:
+                        sp = ts_dir / uf.name
+                        sp.write_bytes(uf.getvalue())
+                        saved_paths.append(sp)
+                    with st.status("Ingesting new GT & retraining all 8 models...", expanded=True) as status:
+                        try:
+                            out = ingest_mod.ingest_and_retrain(
+                                saved_paths, skip_gee=skip_gee_opt, progress_cb=lambda m: status.write(f"• {m}")
+                            )
+                            st.session_state["retrain_delta_df"] = out["delta_df"]
+                            status.update(label=f"Retraining Complete in {out['elapsed_sec']}s!", state="complete", expanded=False)
+                        except Exception as exc:
+                            status.update(label="Retraining Failed", state="error", expanded=True)
+                            st.error(f"Retraining error: {exc}")
+
+            if st.session_state.get("retrain_delta_df") is not None:
+                st.markdown("#### Before vs. After Retraining Metrics")
+                st.dataframe(st.session_state["retrain_delta_df"], width="stretch", hide_index=True)
+
+    hist_p = METRICS_DIR / "retrain_history.csv"
+    st.markdown("#### Retraining History Log")
+    if hist_p.exists():
+        st.dataframe(load_csv_cached(str(hist_p)), width="stretch", hide_index=True)
+    else:
+        st.info("No incremental retraining runs logged yet. Upload new GT data above or run `python src/12_ingest_and_retrain.py --input <file>` to log the first update.")
+
+
 # ---------------------------------------------------------------------------
 # Main Command Center Entrypoint
 # ---------------------------------------------------------------------------
@@ -1056,11 +1175,12 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
-    tab1, tab2, tab3 = st.tabs(
+    tab1, tab2, tab3, tab4 = st.tabs(
         [
             "Mandya Classification Maps & Points",
             "Upload GeoTIFF & Predict",
             "Model Performance & Complete Analytical Report",
+            "Add Data & Retrain",
         ]
     )
 
@@ -1070,6 +1190,8 @@ def main() -> None:
         render_batch_upload_fragment()
     with tab3:
         render_validation_dashboard_fragment()
+    with tab4:
+        render_add_data_retrain_tab()
 
 
 if __name__ == "__main__":
