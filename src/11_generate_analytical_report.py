@@ -1,0 +1,168 @@
+"""Generate Executive Analytical Reports (Self-Contained HTML + Multi-Sheet Excel).
+
+Outputs in outputs/reports/:
+  - Mandya_All_Models_Analytical_Report.html (print-to-PDF executive report with embedded charts)
+  - Mandya_All_Models_Metrics.xlsx (multi-sheet formatted Excel workbook)
+"""
+
+from __future__ import annotations
+
+import base64
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+METRICS_DIR = PROJECT_ROOT / "outputs" / "metrics"
+FIGURES_DIR = PROJECT_ROOT / "outputs" / "figures"
+REPORTS_DIR = PROJECT_ROOT / "outputs" / "reports"
+
+
+def _img_b64(path: Path) -> str:
+    if not path.exists():
+        return ""
+    return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def _df_to_styled_html(df: pd.DataFrame, max_rows: int | None = None) -> str:
+    sub = df.head(max_rows) if max_rows else df
+    fmt_df = sub.copy()
+    for col in fmt_df.columns:
+        if pd.api.types.is_float_dtype(fmt_df[col]):
+            fmt_df[col] = fmt_df[col].map(lambda v: f"{v:.4f}" if pd.notna(v) else "")
+    return fmt_df.to_html(index=False, classes="data-table", border=0)
+
+
+def build_excel_report(
+    ov_df: pd.DataFrame,
+    pc_df: pd.DataFrame,
+    tw_df: pd.DataFrame,
+    area_df: pd.DataFrame,
+    out_xlsx: Path,
+) -> None:
+    from openpyxl.styles import Font, PatternFill
+
+    with pd.ExcelWriter(out_xlsx, engine="openpyxl") as writer:
+        sheets = [
+            ("Overall_Comparison", ov_df),
+            ("Per_Crop_Report", pc_df),
+            ("TWDTW_Sensor_Ablation", tw_df),
+            ("Mandya_Area_Stats", area_df),
+        ]
+        hdr_fill = PatternFill(start_color="065F46", end_color="065F46", fill_type="solid")
+        hdr_font = Font(color="FFFFFF", bold=True)
+
+        for name, df in sheets:
+            df.to_excel(writer, sheet_name=name, index=False)
+            ws = writer.sheets[name]
+            ws.freeze_panes = "A2"
+            for cell in ws[1]:
+                cell.fill = hdr_fill
+                cell.font = hdr_font
+            for col in ws.columns:
+                max_len = max([len(str(c.value or "")) for c in col] + [10])
+                ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 46)
+
+
+def build_html_report(
+    ov_df: pd.DataFrame,
+    pc_df: pd.DataFrame,
+    tw_df: pd.DataFrame,
+    area_df: pd.DataFrame,
+    out_html: Path,
+) -> None:
+    top_bin = ov_df[ov_df["task"] == "binary"].sort_values("sugarcane_f1", ascending=False).iloc[0]
+    top_mc = ov_df[ov_df["task"] == "multiclass"].sort_values("oa", ascending=False).iloc[0]
+
+    fig_cm_b64 = _img_b64(FIGURES_DIR / "fig_test20_confusion.png")
+    fig_f1_b64 = _img_b64(FIGURES_DIR / "fig_test20_per_crop_f1.png")
+    fig_shap_b64 = _img_b64(FIGURES_DIR / "fig4_shap_feature_importance.png")
+
+    top_mc_name = str(top_mc["model"])
+    pc_top = pc_df[pc_df["model"] == top_mc_name].drop(columns=["model"])
+
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mandya &amp; Karnataka Crop Classification — Complete Analytical Report</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap');
+  body {{ font-family: 'Plus Jakarta Sans', -apple-system, sans-serif; color: #0F172A; background: #F8FAFC; margin: 0; padding: 32px; }}
+  .container {{ max-width: 1180px; margin: 0 auto; background: #FFFFFF; padding: 36px 42px; border-radius: 16px; box-shadow: 0 10px 30px rgba(15,23,42,0.08); }}
+  .hero {{ background: linear-gradient(125deg, #061A23 0%, #065F46 52%, #0284C7 100%); color: #FFFFFF; padding: 26px 30px; border-radius: 14px; margin-bottom: 24px; }}
+  .hero h1 {{ margin: 0 0 8px 0; font-size: 24px; font-weight: 800; }}
+  .hero p {{ margin: 0; opacity: 0.92; font-size: 13.5px; }}
+  .kpi-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 26px; }}
+  .kpi {{ background: #F8FAFC; border: 1px solid #E2E8F0; border-top: 4px solid #059669; border-radius: 12px; padding: 14px 16px; }}
+  .kpi .lbl {{ font-size: 11px; text-transform: uppercase; font-weight: 700; color: #475569; letter-spacing: 0.04em; }}
+  .kpi .val {{ font-size: 24px; font-weight: 800; color: #0F172A; margin: 6px 0 4px 0; }}
+  .kpi .sub {{ font-size: 11.5px; color: #334155; }}
+  h2 {{ font-size: 18px; color: #065F46; border-bottom: 2px solid #E2E8F0; padding-bottom: 6px; margin-top: 28px; }}
+  .data-table {{ width: 100%; border-collapse: collapse; margin: 12px 0 20px 0; font-size: 12px; }}
+  .data-table th {{ background: #0F172A; color: #FFFFFF; text-align: left; padding: 8px 10px; font-weight: 700; }}
+  .data-table td {{ padding: 7px 10px; border-bottom: 1px solid #E2E8F0; }}
+  .data-table tr:nth-child(even) {{ background: #F8FAFC; }}
+  .fig-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }}
+  .fig-box {{ border: 1px solid #E2E8F0; border-radius: 10px; padding: 10px; background: #FFFFFF; text-align: center; }}
+  .fig-box img {{ max-width: 100%; height: auto; }}
+  .fig-cap {{ font-size: 11.5px; color: #475569; margin-top: 6px; font-weight: 600; }}
+  @media print {{ body {{ background: #FFFFFF; padding: 0; }} .container {{ box-shadow: none; padding: 12px; }} }}
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="hero">
+    <h1>Mandya &amp; Karnataka Geo-AI Crop Classification — Executive Analytical Report</h1>
+    <p>Generated {datetime.now().strftime('%Y-%m-%d %H:%M')} &bull; 16,228 GT Polygons (80% Spatial Train / 20% Locked Holdout N=3,245) &bull; Sentinel-1 + Sentinel-2 + Prithvi-EO-2.0-600M + NDMI/NBR + Soil/Weather/Command Area</p>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi"><div class="lbl">Best Binary Sugarcane F1</div><div class="val">{top_bin['sugarcane_f1']:.4f}</div><div class="sub">{top_bin['model']} (ROC-AUC {top_bin['roc_auc']:.4f})</div></div>
+    <div class="kpi"><div class="lbl">Best 24-Class Holdout OA</div><div class="val">{top_mc['oa']:.4f}</div><div class="sub">{top_mc['model']} (Weighted-F1 {top_mc['weighted_f1']:.4f})</div></div>
+    <div class="kpi"><div class="lbl">Best 24-Class Macro-F1</div><div class="val">{ov_df[ov_df['task']=='multiclass']['macro_f1'].max():.4f}</div><div class="sub">OvR ROC-AUC {top_mc['roc_auc']:.4f} | Kappa {top_mc['kappa']:.4f}</div></div>
+    <div class="kpi"><div class="lbl">Mandya 100m Ag Mask</div><div class="val">401,020 ha</div><div class="sub">Binary Sugarcane: 34,561 ha (8.62%)</div></div>
+  </div>
+
+  <h2>1. All 8 Models — Locked 20% Holdout Benchmark (N = 3,245)</h2>
+  {_df_to_styled_html(ov_df)}
+
+  <h2>2. TWDTW Sensor Ablation (k=7 k-NN, K=5 Medoids/Class)</h2>
+  {_df_to_styled_html(tw_df)}
+
+  <h2>3. Per-Crop Classification Report ({top_mc_name})</h2>
+  {_df_to_styled_html(pc_top)}
+
+  <h2>4. Mandya 100m Crop, Taluk &amp; Command Area Breakdown</h2>
+  {_df_to_styled_html(area_df)}
+
+  <h2>5. Holdout Diagnostics &amp; Feature Attribution (300 DPI)</h2>
+  <div class="fig-grid">
+    {f'<div class="fig-box"><img src="{fig_cm_b64}"><div class="fig-cap">24-Class &amp; Binary Holdout Confusion Matrix</div></div>' if fig_cm_b64 else ''}
+    {f'<div class="fig-box"><img src="{fig_f1_b64}"><div class="fig-cap">Per-Crop Holdout F1 Comparison</div></div>' if fig_f1_b64 else ''}
+  </div>
+  {f'<div class="fig-box" style="margin-top:16px;"><img src="{fig_shap_b64}" style="max-height:460px;"><div class="fig-cap">Multi-Modal Feature Contribution (Prithvi vs. S2 vs. S1)</div></div>' if fig_shap_b64 else ''}
+</div>
+</body>
+</html>"""
+    out_html.write_text(html, encoding="utf-8")
+
+
+def main() -> None:
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    ov_df = pd.read_csv(METRICS_DIR / "test_20pct_overall_metrics.csv")
+    pc_df = pd.read_csv(METRICS_DIR / "test_20pct_per_crop_report.csv")
+    tw_df = pd.read_csv(METRICS_DIR / "twdtw_sensor_comparison.csv")
+    area_df = pd.read_csv(METRICS_DIR / "mandya_area_stats.csv")
+
+    out_xlsx = REPORTS_DIR / "Mandya_All_Models_Metrics.xlsx"
+    out_html = REPORTS_DIR / "Mandya_All_Models_Analytical_Report.html"
+    build_excel_report(ov_df, pc_df, tw_df, area_df, out_xlsx)
+    build_html_report(ov_df, pc_df, tw_df, area_df, out_html)
+    print(f"Generated {out_html} ({out_html.stat().st_size / 1024:.1f} KB)")
+    print(f"Generated {out_xlsx} ({out_xlsx.stat().st_size / 1024:.1f} KB)")
+
+
+if __name__ == "__main__":
+    main()

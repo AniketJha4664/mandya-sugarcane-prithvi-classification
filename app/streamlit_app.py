@@ -19,7 +19,6 @@ import io
 import json
 import sys
 import tempfile
-import time
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -29,7 +28,6 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 import streamlit as st
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -45,6 +43,7 @@ RAW_DIR = PROJECT_ROOT / "data" / "raw"
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 METRICS_DIR = PROJECT_ROOT / "outputs" / "metrics"
 MAPS_DIR = PROJECT_ROOT / "outputs" / "maps"
+REPORTS_DIR = PROJECT_ROOT / "outputs" / "reports"
 DEPLOY_DIR = PROJECT_ROOT / "deploy_assets"
 BUNDLE_DIR = live_mod.BUNDLE_DIR
 TEST_20_GPKG = PROCESSED_DIR / "test_gt_20pct.gpkg"
@@ -316,29 +315,6 @@ def has_gee_ready_cached() -> bool:
 
 
 @st.cache_data(show_spinner=False)
-def load_mandya_demo_presets() -> dict[str, dict[str, Any]]:
-    """Load 3 real holdout Mandya fields cleanly (prefers fast mandya_points_predictions.parquet)."""
-    defaults = {
-        "Sugarcane": {"sample_id": 2331, "crop_label": "Sugarcane", "lat": 12.65021, "lon": 77.04821},
-        "Paddy": {"sample_id": 177, "crop_label": "Paddy", "lat": 12.39931, "lon": 77.05628},
-        "Ragi": {"sample_id": 500, "crop_label": "Ragi", "lat": 12.6012, "lon": 76.7845},
-    }
-    if MANDYA_PTS_PARQUET.exists():
-        pts = pd.read_parquet(MANDYA_PTS_PARQUET)
-        te = pts[pts["split"] == "test_20pct"].sort_values("sample_id")
-        presets: dict[str, dict[str, Any]] = {}
-        for cname in ["Sugarcane", "Paddy", "Ragi"]:
-            sub = te[te["true_crop"] == cname]
-            if len(sub) > 0:
-                r = sub.iloc[0]
-                presets[cname] = {"sample_id": int(r["sample_id"]), "crop_label": cname, "lat": float(r["lat"]), "lon": float(r["lon"])}
-            else:
-                presets[cname] = defaults[cname]
-        return presets
-    return defaults
-
-
-@st.cache_data(show_spinner=False)
 def load_csv_cached(path_str: str) -> pd.DataFrame:
     p = Path(path_str)
     return pd.read_csv(p) if p.exists() else pd.DataFrame()
@@ -478,104 +454,6 @@ def read_geotiff_meta(tif_path_str: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def make_sugarcane_gauge_plotly(prob: float, threshold: float) -> go.Figure:
-    pct = prob * 100.0
-    t_pct = threshold * 100.0
-    bar_color = "#00C853" if prob >= threshold else "#4F46E5"
-
-    fig = go.Figure(
-        go.Indicator(
-            mode="gauge+number+delta",
-            value=pct,
-            number={"suffix": "%", "font": {"size": 28, "color": "#0F172A", "family": "JetBrains Mono"}},
-            delta={"reference": t_pct, "increasing": {"color": "#00C853"}, "decreasing": {"color": "#4F46E5"}, "valueformat": ".1f"},
-            title={"text": f"Sugarcane Probability (Thresh: {t_pct:.0f}%)", "font": {"size": 13, "color": "#334155", "family": "Space Grotesk"}},
-            gauge={
-                "axis": {"range": [0, 100], "tickwidth": 1, "tickcolor": "#64748B", "tickfont": {"color": "#0F172A"}},
-                "bar": {"color": bar_color, "thickness": 0.34},
-                "bgcolor": "#F1F5F9",
-                "borderwidth": 1,
-                "bordercolor": "#CBD5E1",
-                "steps": [
-                    {"range": [0, t_pct], "color": "#EEF2FF"},
-                    {"range": [t_pct, 100], "color": "#DCFCE7"},
-                ],
-                "threshold": {"line": {"color": "#0F172A", "width": 3}, "thickness": 0.8, "value": t_pct},
-            },
-        )
-    )
-    fig.update_layout(height=225, margin=dict(l=18, r=18, t=40, b=10), paper_bgcolor="#FFFFFF", font={"family": "Plus Jakarta Sans", "color": "#0F172A"})
-    return fig
-
-
-def make_top3_bar_plotly(top3: list[dict[str, Any]]) -> go.Figure:
-    ordered = list(reversed(top3))
-    crops = [item["crop"] for item in ordered]
-    probs = [item["probability"] * 100.0 for item in ordered]
-    colors = [CROP_BADGE_COLORS.get(c, "#2979FF") for c in crops]
-
-    fig = go.Figure(
-        go.Bar(
-            x=probs, y=crops, orientation="h",
-            marker=dict(color=colors, line=dict(color="#0F172A", width=0.6)),
-            text=[f"{p:.1f}%" for p in probs], textposition="outside",
-            textfont=dict(size=12, color="#0F172A", family="JetBrains Mono"),
-            hovertemplate="<b>%{y}</b><br>Confidence: %{x:.2f}%<extra></extra>",
-        )
-    )
-    fig.update_layout(
-        title=dict(text="Top-3 Multi-Class Crop Confidence", font=dict(size=13, color="#334155", family="Space Grotesk")),
-        height=225, margin=dict(l=10, r=44, t=36, b=16),
-        paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
-        xaxis=dict(range=[0, max(106, max(probs) + 18)], ticksuffix="%", gridcolor="#E2E8F0", tickfont=dict(color="#0F172A")),
-        yaxis=dict(tickfont=dict(size=12, color="#0F172A")),
-        font={"family": "Plus Jakarta Sans", "color": "#0F172A"},
-    )
-    return fig
-
-
-def make_phenology_plotly(ts_data: dict[str, Any]) -> go.Figure:
-    dates = ts_data["dates"]
-    rv = ts_data.get("raw_valid_steps", {})
-    fig = make_subplots(
-        rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.11, row_heights=[0.56, 0.44],
-        subplot_titles=(
-            "Sentinel-2 Optical Vegetation Trajectory (Savitzky–Golay Smoothed)",
-            "Sentinel-1 Dual-Pol Radar Trajectory (Cloud-Penetrating SAR)",
-        ),
-    )
-    for name, color, dash_style in [("NDVI", "#00C853", "solid"), ("EVI", "#2979FF", "solid"), ("SAVI", "#FFB300", "dash")]:
-        fig.add_trace(
-            go.Scatter(
-                x=dates, y=ts_data[name], name=f"{name} (obs={rv.get(name, 24)})",
-                mode="lines+markers", line=dict(color=color, width=3.0, dash=dash_style), marker=dict(size=5, color=color),
-                hovertemplate=f"<b>{name}</b>: %{{y:.4f}}<br>%{{x}}<extra></extra>",
-            ),
-            row=1, col=1,
-        )
-    for name, color in [("RVI", "#7C4DFF"), ("BR", "#E91E63")]:
-        fig.add_trace(
-            go.Scatter(
-                x=dates, y=ts_data[name], name=f"{name} (obs={rv.get(name, 24)})",
-                mode="lines+markers", line=dict(color=color, width=2.8), marker=dict(size=5, color=color),
-                hovertemplate=f"<b>{name}</b>: %{{y:.4f}}<br>%{{x}}<extra></extra>",
-            ),
-            row=2, col=1,
-        )
-    fig.update_layout(
-        height=450, paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", hovermode="x unified",
-        margin=dict(l=45, r=20, t=48, b=36),
-        legend=dict(orientation="h", yanchor="bottom", y=1.06, xanchor="left", x=0.0, font=dict(size=11, color="#0F172A")),
-        font={"family": "Plus Jakarta Sans", "color": "#0F172A"},
-    )
-    fig.update_xaxes(gridcolor="#E2E8F0", tickfont=dict(color="#0F172A"))
-    fig.update_yaxes(gridcolor="#E2E8F0", tickfont=dict(color="#0F172A"), title_text="Optical Index", row=1, col=1)
-    fig.update_yaxes(gridcolor="#E2E8F0", tickfont=dict(color="#0F172A"), title_text="SAR Ratio", row=2, col=1)
-    for ann in fig["layout"]["annotations"]:
-        ann["font"] = dict(size=13, color="#0F172A", family="Space Grotesk")
-    return fig
-
-
 def make_webgl_mandya_scatter_map(
     sub_df: pd.DataFrame,
     is_binary: bool,
@@ -649,15 +527,7 @@ def make_webgl_mandya_scatter_map(
     return fig
 
 
-def _set_target_coords(lat: float, lon: float, gt_hint: str | None = None) -> None:
-    st.session_state["selected_lat"] = round(float(lat), 6)
-    st.session_state["selected_lon"] = round(float(lon), 6)
-    st.session_state["lat_input_box"] = round(float(lat), 6)
-    st.session_state["lon_input_box"] = round(float(lon), 6)
-    st.session_state["selected_gt_hint"] = gt_hint
-
-
-ALL_MODEL_WIDGET_KEYS = ("sidebar_model_select", "cfg_model_tab1", "cfg_model_tab2", "cfg_model_tab3", "cfg_model_tab4")
+ALL_MODEL_WIDGET_KEYS = ("sidebar_model_select", "cfg_model_tab1", "cfg_model_tab2", "cfg_model_tab3")
 
 
 def _sync_model(source_key: str) -> None:
@@ -698,233 +568,10 @@ def render_model_config_bar(prefix_key: str) -> str:
 
 
 @st.fragment
-def render_live_predictor_fragment(presets: dict[str, dict[str, Any]]) -> None:
-    import folium
-    from shapely.geometry import Point
-    from streamlit_folium import st_folium
-
-    predictor = get_cached_predictor()
-    active_model = render_model_config_bar("tab1")
-    need_prithvi = bool(live_mod.MODEL_SPECS[active_model]["requires_prithvi"])
-
-    left_col, right_col = st.columns([1.02, 1.18], gap="large")
-    with left_col:
-        st.markdown("### 1. Select Field or Click Map")
-        st.caption("One-click held-out Mandya Ground-Truth test points (`test_gt_20pct.gpkg`):")
-        b1, b2, b3 = st.columns(3)
-        if b1.button("Test Mandya Sugarcane", width="stretch"):
-            p = presets["Sugarcane"]
-            _set_target_coords(p["lat"], p["lon"], f"Holdout GT: Sugarcane (sample_id={p['sample_id']})")
-        if b2.button("Test Mandya Paddy", width="stretch"):
-            p = presets["Paddy"]
-            _set_target_coords(p["lat"], p["lon"], f"Holdout GT: Paddy (sample_id={p['sample_id']})")
-        if b3.button("Test Mandya Ragi", width="stretch"):
-            p = presets["Ragi"]
-            _set_target_coords(p["lat"], p["lon"], f"Holdout GT: Ragi (sample_id={p['sample_id']})")
-
-        if st.session_state.get("selected_gt_hint"):
-            st.info(st.session_state["selected_gt_hint"])
-
-        m = folium.Map(location=[st.session_state["selected_lat"], st.session_state["selected_lon"]], zoom_start=12, tiles="CartoDB positron")
-        folium.TileLayer(
-            tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-            attr="Esri World Imagery", name="Esri Satellite",
-        ).add_to(m)
-        folium.Marker(
-            [st.session_state["selected_lat"], st.session_state["selected_lon"]],
-            tooltip=f"Query Field ({st.session_state['selected_lat']:.5f}, {st.session_state['selected_lon']:.5f})",
-            icon=folium.Icon(color="green", icon="crosshairs", prefix="fa"),
-        ).add_to(m)
-        folium.LayerControl().add_to(m)
-
-        map_out = st_folium(m, height=330, width=None, use_container_width=True, returned_objects=["last_clicked"], key="live_selector_map")
-        if map_out and map_out.get("last_clicked"):
-            click_pt = (round(float(map_out["last_clicked"]["lat"]), 6), round(float(map_out["last_clicked"]["lng"]), 6))
-            if click_pt != st.session_state["last_map_click"]:
-                st.session_state["last_map_click"] = click_pt
-                _set_target_coords(click_pt[0], click_pt[1], gt_hint=None)
-                st.rerun(scope="fragment")
-
-        lat_c, lon_c = st.columns(2)
-        with lat_c:
-            lat_val = st.number_input("Latitude (WGS84)", format="%.6f", key="lat_input_box")
-        with lon_c:
-            lon_val = st.number_input("Longitude (WGS84)", format="%.6f", key="lon_input_box")
-        st.session_state["selected_lat"] = float(lat_val)
-        st.session_state["selected_lon"] = float(lon_val)
-
-        d1, d2 = st.columns(2)
-        with d1:
-            start_d = st.date_input("Start Date", value=date(2025, 6, 1), key="t1_start")
-        with d2:
-            end_d = st.date_input("End Date", value=date(2026, 6, 1), key="t1_end")
-
-        run_btn = st.button("Run Live Satellite Prediction", type="primary", width="stretch")
-
-        cur_key = (
-            round(float(st.session_state["selected_lat"]), 6),
-            round(float(st.session_state["selected_lon"]), 6),
-            start_d.isoformat(),
-            end_d.isoformat(),
-        )
-        if run_btn:
-            gee_ok = has_gee_ready_cached()
-            status_lbl = "Running Live Satellite Analysis..." if gee_ok else "Evaluating Pre-Extracted Mandya Sentinel-1/2 Curve..."
-            with st.status(status_lbl, expanded=True) as status:
-                try:
-                    def _step_log(msg: str) -> None:
-                        status.write(f"• {msg}")
-
-                    fetch_p = bool(predictor.prithvi_available and gee_ok)
-                    if fetch_p:
-                        _step_log("Ensuring Prithvi-EO-2.0-600M-TL CUDA backbone is warm...")
-                        warm_prithvi_backbone()
-                    warm_model_artifact(active_model)
-
-                    t_live0 = time.perf_counter()
-                    if gee_ok:
-                        feat_bundle = predictor.fetch_features_for_geometry(
-                            Point(cur_key[1], cur_key[0]),
-                            start_date=cur_key[2], end_date=cur_key[3],
-                            fetch_prithvi=fetch_p, progress_callback=_step_log,
-                        )
-                    else:
-                        _step_log("GEE secrets not configured; matching nearest Mandya field in deploy_assets/mandya_gt_timeseries.parquet...")
-                        feat_bundle = predictor.fetch_precomputed_mandya_features(
-                            cur_key[0], cur_key[1], start_date=cur_key[2], end_date=cur_key[3]
-                        )
-                    _step_log(f"Running {active_model}...")
-                    result = predictor.predict_with_model(
-                        feat_bundle, model_name=active_model, total_elapsed_override=time.perf_counter() - t_live0
-                    )
-                    if feat_bundle.get("source") == "precomputed_mandya_fallback":
-                        loc_m = feat_bundle["location"]
-                        result["gt_hint"] = (
-                            f"Cloud Preset/Nearest Mandya GT (sample_id={loc_m['sample_id']}, True: {loc_m['matched_gt_crop']})"
-                        )
-                    else:
-                        result["gt_hint"] = st.session_state.get("selected_gt_hint")
-                    st.session_state["cached_point_features"] = feat_bundle
-                    st.session_state["cached_point_key"] = cur_key
-                    st.session_state["last_eval_sig"] = (cur_key, active_model)
-                    st.session_state["prediction_result"] = result
-                    st.session_state["compare_rows_cache"] = None
-                    status.update(label=f"Analysis Complete — {result['predicted_crop']} ({result['latency_sec']['total']:.2f}s)", state="complete", expanded=False)
-                except Exception as exc:
-                    status.update(label="Live Satellite Analysis Failed", state="error", expanded=True)
-                    st.error(f"Prediction error: {exc}")
-        elif (
-            st.session_state.get("cached_point_features") is not None
-            and st.session_state.get("cached_point_key") == cur_key
-            and st.session_state.get("last_eval_sig") != (cur_key, active_model)
-        ):
-            # Re-run fresh from cached satellite features whenever model dropdown changes (zero stale result!)
-            try:
-                feat_b = st.session_state["cached_point_features"]
-                if need_prithvi and feat_b.get("emb") is None:
-                    with st.spinner("Fetching 6-band Prithvi chip & CUDA embeddings..."):
-                        warm_prithvi_backbone()
-                        feat_b = predictor.ensure_prithvi_in_features(feat_b)
-                        st.session_state["cached_point_features"] = feat_b
-                warm_model_artifact(active_model)
-                re_res = predictor.predict_with_model(feat_b, model_name=active_model)
-                if feat_b.get("source") == "precomputed_mandya_fallback":
-                    loc_m = feat_b["location"]
-                    re_res["gt_hint"] = f"Cloud Preset/Nearest Mandya GT (sample_id={loc_m['sample_id']}, True: {loc_m['matched_gt_crop']})"
-                else:
-                    re_res["gt_hint"] = st.session_state.get("selected_gt_hint")
-                st.session_state["prediction_result"] = re_res
-                st.session_state["last_eval_sig"] = (cur_key, active_model)
-            except Exception as exc:
-                st.error(f"Model switch inference error: {exc}")
-
-    with right_col:
-        st.markdown("### 2. Live Classification & Phenology Output")
-        res = st.session_state.get("prediction_result")
-        if res is None:
-            st.markdown(
-                """
-                <div class="panel-card">
-                    <h4 style="margin-top:0; color:#0F172A;">Geo-AI Inference Ready</h4>
-                    <p style="color:#334155; margin-bottom:0;">
-                        Choose any of the <b>8 Model Pipelines</b> (Prithvi+XGBoost, Prithvi+LightGBM, 1D-CNN, 1D-ResNet, L-TAE, TWDTW S1/S2/S1+S2),
-                        click a Mandya Holdout Preset or map coordinate, and press <b>Run Live Satellite Prediction</b>.
-                    </p>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-        else:
-            crop_name = res["predicted_crop"]
-            badge_col = CROP_BADGE_COLORS.get(crop_name, "#0D9488")
-            bin_tag = "SUGARCANE DETECTED" if res["is_sugarcane_binary"] else "NON-SUGARCANE CROPLAND"
-            gt_line = f"<div class='kpi-sub'>{res['gt_hint']}</div>" if res.get("gt_hint") else ""
-
-            kc1, kc2 = st.columns(2)
-            with kc1:
-                st.markdown(
-                    f"""
-                    <div class="kpi-card top-emerald">
-                        <div class="kpi-label">Predicted Crop (24-Class)</div>
-                        <div><span class="crop-badge" style="background:{badge_col};">{crop_name}</span></div>
-                        <div class="kpi-sub">Binary Head: {bin_tag}</div>
-                        {gt_line}
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-            with kc2:
-                lat_s = res["latency_sec"]
-                st.markdown(
-                    f"""
-                    <div class="kpi-card top-gold">
-                        <div class="kpi-label">Active Pipeline & Latency</div>
-                        <div class="kpi-value">{lat_s['total']:.3f} s</div>
-                        <div class="kpi-sub"><span class="active-badge">{res['mode_used']}</span></div>
-                        <div class="kpi-sub">GEE: {lat_s['gee_s1_s2']}s • Chip: {lat_s['gee_prithvi_chip']}s • Inf: {lat_s['inference']}s</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-
-            g_col, b_col = st.columns(2)
-            with g_col:
-                st.markdown('<div class="panel-card" style="padding:8px;">', unsafe_allow_html=True)
-                st.plotly_chart(make_sugarcane_gauge_plotly(res["sugarcane_prob"], res["sugarcane_threshold"]), width="stretch", config={"displayModeBar": False})
-                st.markdown("</div>", unsafe_allow_html=True)
-            with b_col:
-                st.markdown('<div class="panel-card" style="padding:8px;">', unsafe_allow_html=True)
-                st.plotly_chart(make_top3_bar_plotly(res["top3_crops"]), width="stretch", config={"displayModeBar": False})
-                st.markdown("</div>", unsafe_allow_html=True)
-
-            st.caption(f"Coords: `({res['location']['lat']}, {res['location']['lon']})` | Window: `{res['date_range']['start_date']}` to `{res['date_range']['end_date']}`")
-
-            st.markdown('<div class="panel-card" style="padding:10px;">', unsafe_allow_html=True)
-            st.plotly_chart(make_phenology_plotly(res["timeseries"]), width="stretch", config={"displayModeBar": True})
-            st.markdown("</div>", unsafe_allow_html=True)
-
-            cached_feat = st.session_state.get("cached_point_features")
-            if cached_feat is not None:
-                n_avail = len(predictor.available_models)
-                with st.expander(f"Compare All {n_avail} Models on This Point", expanded=False):
-                    if st.button(f"Run All {n_avail} Models Comparison", key="btn_compare_all"):
-                        with st.spinner(f"Scoring all {n_avail} models on cached satellite features..."):
-                            if predictor.prithvi_available and cached_feat.get("emb") is None and has_gee_ready_cached():
-                                warm_prithvi_backbone()
-                                cached_feat = predictor.ensure_prithvi_in_features(cached_feat)
-                                st.session_state["cached_point_features"] = cached_feat
-                            st.session_state["compare_rows_cache"] = predictor.compare_all_models_from_features(cached_feat)
-                    cmp_cache = st.session_state.get("compare_rows_cache")
-                    if cmp_cache is not None:
-                        st.caption(f"Side-by-side predictions across all {len(cmp_cache)} registered models:")
-                        st.dataframe(pd.DataFrame(cmp_cache), width="stretch", hide_index=True)
-
-
-@st.fragment
 def render_mandya_map_fragment() -> None:
     from sklearn.metrics import accuracy_score, f1_score
 
-    active_model = render_model_config_bar("tab2")
+    active_model = render_model_config_bar("tab1")
     st.markdown(f"### Mandya District — 60-FPS WebGL Binary & All-Crop Maps (`{active_model}`)")
     pts_df = load_mandya_points_df(active_model)
     boundary_gj = load_mandya_boundary_geojson()
@@ -1053,15 +700,37 @@ def render_batch_upload_fragment() -> None:
     from streamlit_folium import st_folium
 
     predictor = get_cached_predictor()
-    st.markdown("### Upload Any Ground-Truth Polygon File & Run Live Satellite Prediction")
-    batch_model = render_model_config_bar("tab3")
+    st.markdown("### Upload Any Ground-Truth Polygon or GeoTIFF File & Run Live Satellite Prediction")
+    batch_model = render_model_config_bar("tab2")
     batch_prithvi = bool(live_mod.MODEL_SPECS[batch_model]["requires_prithvi"])
+
+    smp_gj = DEPLOY_DIR / "sample_mandya_test.geojson"
+    smp_tif = DEPLOY_DIR / "sample_mandya_test.tif"
+    if smp_gj.exists() or smp_tif.exists():
+        st.caption("1-Click Sample Test Files (carved from untouched 20% Holdout Mandya GT & 100m GeoTIFF):")
+        sd1, sd2 = st.columns(2)
+        if smp_gj.exists():
+            sd1.download_button(
+                "Download Sample Mandya Test GeoJSON",
+                data=smp_gj.read_bytes(),
+                file_name="sample_mandya_test.geojson",
+                mime="application/geo+json",
+                width="stretch",
+            )
+        if smp_tif.exists():
+            sd2.download_button(
+                "Download Sample Mandya Test GeoTIFF (.tif)",
+                data=smp_tif.read_bytes(),
+                file_name="sample_mandya_test.tif",
+                mime="image/tiff",
+                width="stretch",
+            )
 
     up_c1, up_c2 = st.columns([1.1, 1.0], gap="large")
     with up_c1:
         uploaded_file = st.file_uploader(
-            "Upload polygon vector file (.geojson, .json, .gpkg, .kml, or zipped Shapefile .zip)",
-            type=["geojson", "json", "gpkg", "kml", "zip"], key="batch_polygon_uploader",
+            "Upload polygon vector or GeoTIFF file (.geojson, .json, .gpkg, .kml, .zip Shapefile, or .tif/.tiff)",
+            type=["geojson", "json", "gpkg", "kml", "zip", "tif", "tiff"], key="batch_polygon_uploader",
         )
     with up_c2:
         bd1, bd2 = st.columns(2)
@@ -1183,7 +852,7 @@ def render_batch_upload_fragment() -> None:
 
 @st.fragment
 def render_validation_dashboard_fragment() -> None:
-    active_model = render_model_config_bar("tab4")
+    active_model = render_model_config_bar("tab3")
     st.markdown(f"### Locked 20% Holdout Ground-Truth Evaluation — `{active_model}` (N = 3,245 Untouched Polygons)")
     ov_df = load_csv_cached(str(METRICS_DIR / "test_20pct_overall_metrics.csv"))
     pc_df = load_csv_cached(str(METRICS_DIR / "test_20pct_per_crop_report.csv"))
@@ -1266,6 +935,28 @@ def render_validation_dashboard_fragment() -> None:
         with st.expander("View Strict 80% Train / 20% Holdout Dataset Distribution"):
             st.dataframe(sp_df, width="stretch", hide_index=True)
 
+    rep_html = REPORTS_DIR / "Mandya_All_Models_Analytical_Report.html"
+    rep_xlsx = REPORTS_DIR / "Mandya_All_Models_Metrics.xlsx"
+    if rep_html.exists() or rep_xlsx.exists():
+        st.markdown("#### Download Complete Analytical Report (All 8 Models)")
+        rc1, rc2 = st.columns(2)
+        if rep_html.exists():
+            rc1.download_button(
+                "Download Complete Analytical Report (HTML / Print-to-PDF)",
+                data=rep_html.read_bytes(),
+                file_name="Mandya_All_Models_Analytical_Report.html",
+                mime="text/html",
+                width="stretch",
+            )
+        if rep_xlsx.exists():
+            rc2.download_button(
+                "Download All-Models Metrics Workbook (.xlsx)",
+                data=rep_xlsx.read_bytes(),
+                file_name="Mandya_All_Models_Metrics.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                width="stretch",
+            )
+
 
 # ---------------------------------------------------------------------------
 # Main Command Center Entrypoint
@@ -1274,7 +965,6 @@ def render_validation_dashboard_fragment() -> None:
 
 def main() -> None:
     predictor = get_cached_predictor()
-    presets = load_mandya_demo_presets()
 
     if "model_choice" not in st.session_state or st.session_state["model_choice"] not in predictor.available_models:
         st.session_state["model_choice"] = predictor.available_models[0]
@@ -1283,26 +973,6 @@ def main() -> None:
             st.session_state[mk] = st.session_state["model_choice"]
     st.session_state["_rendered_app_model"] = st.session_state["model_choice"]
 
-    if "selected_lat" not in st.session_state:
-        st.session_state["selected_lat"] = presets["Sugarcane"]["lat"]
-        st.session_state["selected_lon"] = presets["Sugarcane"]["lon"]
-        st.session_state["selected_gt_hint"] = f"Demo Preset GT: Sugarcane (sample_id={presets['Sugarcane']['sample_id']})"
-    if "lat_input_box" not in st.session_state:
-        st.session_state["lat_input_box"] = float(st.session_state["selected_lat"])
-    if "lon_input_box" not in st.session_state:
-        st.session_state["lon_input_box"] = float(st.session_state["selected_lon"])
-    if "last_map_click" not in st.session_state:
-        st.session_state["last_map_click"] = None
-    if "prediction_result" not in st.session_state:
-        st.session_state["prediction_result"] = None
-    if "cached_point_features" not in st.session_state:
-        st.session_state["cached_point_features"] = None
-    if "cached_point_key" not in st.session_state:
-        st.session_state["cached_point_key"] = None
-    if "last_eval_sig" not in st.session_state:
-        st.session_state["last_eval_sig"] = None
-    if "compare_rows_cache" not in st.session_state:
-        st.session_state["compare_rows_cache"] = None
     if "upload_batch_result" not in st.session_state:
         st.session_state["upload_batch_result"] = None
 
@@ -1348,22 +1018,19 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
-    tab1, tab2, tab3, tab4 = st.tabs(
+    tab1, tab2, tab3 = st.tabs(
         [
-            "Live Crop Predictor",
-            "Mandya Classification Maps",
-            "Upload GT Polygon & Batch Predict",
-            "Locked 20% GT Validation Dashboard",
+            "Mandya Classification Maps & Points",
+            "Upload GT Polygon / GeoTIFF & Batch Predict",
+            "Model Performance & Complete Analytical Report",
         ]
     )
 
     with tab1:
-        render_live_predictor_fragment(presets)
-    with tab2:
         render_mandya_map_fragment()
-    with tab3:
+    with tab2:
         render_batch_upload_fragment()
-    with tab4:
+    with tab3:
         render_validation_dashboard_fragment()
 
 

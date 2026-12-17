@@ -1,209 +1,209 @@
 model,crop_label,precision,recall,f1_score,support
-Prithvi-EO-2.0-600M + XGBoost,Arecanut,0.5,0.9286,0.65,14
-Prithvi-EO-2.0-600M + XGBoost,Bajra,0.3,0.1034,0.1538,58
-Prithvi-EO-2.0-600M + XGBoost,Bengalgram,0.4118,0.4545,0.4321,77
-Prithvi-EO-2.0-600M + XGBoost,Chilli,0.5893,0.5593,0.5739,59
-Prithvi-EO-2.0-600M + XGBoost,Coconut,0.625,0.7627,0.687,59
-Prithvi-EO-2.0-600M + XGBoost,Cotton,0.4261,0.4317,0.4289,227
-Prithvi-EO-2.0-600M + XGBoost,Cowpea,0.6667,0.1111,0.1905,54
-Prithvi-EO-2.0-600M + XGBoost,Fallow,0.6071,0.8947,0.7234,19
-Prithvi-EO-2.0-600M + XGBoost,Ginger,0.4286,0.15,0.2222,40
-Prithvi-EO-2.0-600M + XGBoost,Greengram,0.3433,0.3239,0.3333,71
-Prithvi-EO-2.0-600M + XGBoost,Groundnut,0.5938,0.6507,0.6209,146
-Prithvi-EO-2.0-600M + XGBoost,Maize,0.3676,0.4012,0.3836,339
-Prithvi-EO-2.0-600M + XGBoost,Mixed,0.3636,0.3077,0.3333,13
-Prithvi-EO-2.0-600M + XGBoost,Others,0.0,0.0,0.0,33
-Prithvi-EO-2.0-600M + XGBoost,Paddy,0.7079,0.8005,0.7513,436
-Prithvi-EO-2.0-600M + XGBoost,Ragi,0.3294,0.3544,0.3415,158
-Prithvi-EO-2.0-600M + XGBoost,Sorghum,0.5238,0.3587,0.4258,92
-Prithvi-EO-2.0-600M + XGBoost,Soyabean,0.4333,0.4789,0.455,190
-Prithvi-EO-2.0-600M + XGBoost,Sugarcane,0.7392,0.7962,0.7666,947
-Prithvi-EO-2.0-600M + XGBoost,Sunflower,0.64,0.2712,0.381,59
-Prithvi-EO-2.0-600M + XGBoost,Tobacco,0.5556,0.6061,0.5797,33
-Prithvi-EO-2.0-600M + XGBoost,Tur,0.3778,0.3269,0.3505,52
-Prithvi-EO-2.0-600M + XGBoost,Urad,0.1905,0.0851,0.1176,47
-Prithvi-EO-2.0-600M + XGBoost,Wheat,0.0,0.0,0.0,22
-Prithvi-EO-2.0-600M + XGBoost,MACRO_AVG,0.4467,0.4232,0.4126,3245
-Prithvi-EO-2.0-600M + XGBoost,WEIGHTED_AVG,0.5564,0.5723,0.5557,3245
-Prithvi-EO-2.0-600M + LightGBM,Arecanut,0.5417,0.9286,0.6842,14
-Prithvi-EO-2.0-600M + LightGBM,Bajra,0.35,0.1207,0.1795,58
-Prithvi-EO-2.0-600M + LightGBM,Bengalgram,0.4,0.4675,0.4311,77
-Prithvi-EO-2.0-600M + LightGBM,Chilli,0.5926,0.5424,0.5664,59
-Prithvi-EO-2.0-600M + LightGBM,Coconut,0.6,0.7627,0.6716,59
-Prithvi-EO-2.0-600M + LightGBM,Cotton,0.4356,0.4317,0.4336,227
-Prithvi-EO-2.0-600M + LightGBM,Cowpea,0.7143,0.0926,0.1639,54
-Prithvi-EO-2.0-600M + LightGBM,Fallow,0.6667,0.8421,0.7442,19
-Prithvi-EO-2.0-600M + LightGBM,Ginger,0.5,0.1,0.1667,40
-Prithvi-EO-2.0-600M + LightGBM,Greengram,0.3676,0.3521,0.3597,71
-Prithvi-EO-2.0-600M + LightGBM,Groundnut,0.6129,0.6507,0.6312,146
-Prithvi-EO-2.0-600M + LightGBM,Maize,0.378,0.4159,0.3961,339
-Prithvi-EO-2.0-600M + LightGBM,Mixed,0.375,0.2308,0.2857,13
-Prithvi-EO-2.0-600M + LightGBM,Others,0.0,0.0,0.0,33
-Prithvi-EO-2.0-600M + LightGBM,Paddy,0.7137,0.8005,0.7546,436
-Prithvi-EO-2.0-600M + LightGBM,Ragi,0.3401,0.3165,0.3279,158
-Prithvi-EO-2.0-600M + LightGBM,Sorghum,0.5357,0.3261,0.4054,92
-Prithvi-EO-2.0-600M + LightGBM,Soyabean,0.445,0.4895,0.4662,190
-Prithvi-EO-2.0-600M + LightGBM,Sugarcane,0.713,0.8184,0.762,947
-Prithvi-EO-2.0-600M + LightGBM,Sunflower,0.6842,0.2203,0.3333,59
-Prithvi-EO-2.0-600M + LightGBM,Tobacco,0.6061,0.6061,0.6061,33
-Prithvi-EO-2.0-600M + LightGBM,Tur,0.3333,0.3077,0.32,52
-Prithvi-EO-2.0-600M + LightGBM,Urad,0.2353,0.0851,0.125,47
+Prithvi-EO-2.0-600M + XGBoost,Arecanut,0.8125,0.9286,0.8667,14
+Prithvi-EO-2.0-600M + XGBoost,Bajra,0.4186,0.3103,0.3564,58
+Prithvi-EO-2.0-600M + XGBoost,Bengalgram,0.4894,0.5974,0.538,77
+Prithvi-EO-2.0-600M + XGBoost,Chilli,0.6129,0.6441,0.6281,59
+Prithvi-EO-2.0-600M + XGBoost,Coconut,0.6667,0.8136,0.7328,59
+Prithvi-EO-2.0-600M + XGBoost,Cotton,0.5508,0.4537,0.4976,227
+Prithvi-EO-2.0-600M + XGBoost,Cowpea,0.4375,0.2593,0.3256,54
+Prithvi-EO-2.0-600M + XGBoost,Fallow,0.7619,0.8421,0.8,19
+Prithvi-EO-2.0-600M + XGBoost,Ginger,0.4783,0.275,0.3492,40
+Prithvi-EO-2.0-600M + XGBoost,Greengram,0.325,0.3662,0.3444,71
+Prithvi-EO-2.0-600M + XGBoost,Groundnut,0.5464,0.6849,0.6079,146
+Prithvi-EO-2.0-600M + XGBoost,Maize,0.4434,0.4277,0.4354,339
+Prithvi-EO-2.0-600M + XGBoost,Mixed,0.6667,0.4615,0.5455,13
+Prithvi-EO-2.0-600M + XGBoost,Others,0.3,0.0909,0.1395,33
+Prithvi-EO-2.0-600M + XGBoost,Paddy,0.7426,0.8073,0.7736,436
+Prithvi-EO-2.0-600M + XGBoost,Ragi,0.3731,0.4557,0.4103,158
+Prithvi-EO-2.0-600M + XGBoost,Sorghum,0.5676,0.4565,0.506,92
+Prithvi-EO-2.0-600M + XGBoost,Soyabean,0.5608,0.5579,0.5594,190
+Prithvi-EO-2.0-600M + XGBoost,Sugarcane,0.7711,0.7899,0.7804,947
+Prithvi-EO-2.0-600M + XGBoost,Sunflower,0.6111,0.3729,0.4632,59
+Prithvi-EO-2.0-600M + XGBoost,Tobacco,0.6087,0.8485,0.7089,33
+Prithvi-EO-2.0-600M + XGBoost,Tur,0.5179,0.5577,0.537,52
+Prithvi-EO-2.0-600M + XGBoost,Urad,0.2903,0.1915,0.2308,47
+Prithvi-EO-2.0-600M + XGBoost,Wheat,0.0588,0.0455,0.0513,22
+Prithvi-EO-2.0-600M + XGBoost,MACRO_AVG,0.5255,0.5099,0.5078,3245
+Prithvi-EO-2.0-600M + XGBoost,WEIGHTED_AVG,0.6079,0.6151,0.6075,3245
+Prithvi-EO-2.0-600M + LightGBM,Arecanut,0.9286,0.9286,0.9286,14
+Prithvi-EO-2.0-600M + LightGBM,Bajra,0.4545,0.3448,0.3922,58
+Prithvi-EO-2.0-600M + LightGBM,Bengalgram,0.4831,0.5584,0.5181,77
+Prithvi-EO-2.0-600M + LightGBM,Chilli,0.6207,0.6102,0.6154,59
+Prithvi-EO-2.0-600M + LightGBM,Coconut,0.6479,0.7797,0.7077,59
+Prithvi-EO-2.0-600M + LightGBM,Cotton,0.5271,0.4714,0.4977,227
+Prithvi-EO-2.0-600M + LightGBM,Cowpea,0.4194,0.2407,0.3059,54
+Prithvi-EO-2.0-600M + LightGBM,Fallow,0.7273,0.8421,0.7805,19
+Prithvi-EO-2.0-600M + LightGBM,Ginger,0.52,0.325,0.4,40
+Prithvi-EO-2.0-600M + LightGBM,Greengram,0.3908,0.4789,0.4304,71
+Prithvi-EO-2.0-600M + LightGBM,Groundnut,0.5682,0.6849,0.6211,146
+Prithvi-EO-2.0-600M + LightGBM,Maize,0.4274,0.4425,0.4348,339
+Prithvi-EO-2.0-600M + LightGBM,Mixed,0.625,0.3846,0.4762,13
+Prithvi-EO-2.0-600M + LightGBM,Others,0.6,0.0909,0.1579,33
+Prithvi-EO-2.0-600M + LightGBM,Paddy,0.7373,0.7982,0.7665,436
+Prithvi-EO-2.0-600M + LightGBM,Ragi,0.3743,0.4051,0.3891,158
+Prithvi-EO-2.0-600M + LightGBM,Sorghum,0.5972,0.4674,0.5244,92
+Prithvi-EO-2.0-600M + LightGBM,Soyabean,0.5445,0.5474,0.5459,190
+Prithvi-EO-2.0-600M + LightGBM,Sugarcane,0.7566,0.7878,0.7719,947
+Prithvi-EO-2.0-600M + LightGBM,Sunflower,0.7059,0.4068,0.5161,59
+Prithvi-EO-2.0-600M + LightGBM,Tobacco,0.6364,0.8485,0.7273,33
+Prithvi-EO-2.0-600M + LightGBM,Tur,0.4909,0.5192,0.5047,52
+Prithvi-EO-2.0-600M + LightGBM,Urad,0.3448,0.2128,0.2632,47
 Prithvi-EO-2.0-600M + LightGBM,Wheat,0.0,0.0,0.0,22
-Prithvi-EO-2.0-600M + LightGBM,MACRO_AVG,0.4642,0.4128,0.4089,3245
-Prithvi-EO-2.0-600M + LightGBM,WEIGHTED_AVG,0.5579,0.5763,0.5549,3245
-1D-CNN (TempCNN),Arecanut,0.52,0.9286,0.6667,14
-1D-CNN (TempCNN),Bajra,0.2537,0.2931,0.272,58
-1D-CNN (TempCNN),Bengalgram,0.328,0.5325,0.4059,77
-1D-CNN (TempCNN),Chilli,0.5714,0.5424,0.5565,59
-1D-CNN (TempCNN),Coconut,0.5532,0.8814,0.6797,59
-1D-CNN (TempCNN),Cotton,0.4114,0.3172,0.3582,227
-1D-CNN (TempCNN),Cowpea,0.2174,0.1852,0.2,54
-1D-CNN (TempCNN),Fallow,0.4595,0.8947,0.6071,19
-1D-CNN (TempCNN),Ginger,0.6,0.225,0.3273,40
-1D-CNN (TempCNN),Greengram,0.2958,0.2958,0.2958,71
-1D-CNN (TempCNN),Groundnut,0.6833,0.5616,0.6165,146
-1D-CNN (TempCNN),Maize,0.3603,0.3156,0.3365,339
-1D-CNN (TempCNN),Mixed,0.4615,0.4615,0.4615,13
-1D-CNN (TempCNN),Others,0.1081,0.1212,0.1143,33
-1D-CNN (TempCNN),Paddy,0.7313,0.7179,0.7245,436
-1D-CNN (TempCNN),Ragi,0.3065,0.481,0.3744,158
-1D-CNN (TempCNN),Sorghum,0.3333,0.5435,0.4132,92
-1D-CNN (TempCNN),Soyabean,0.4873,0.4053,0.4425,190
-1D-CNN (TempCNN),Sugarcane,0.776,0.7096,0.7413,947
-1D-CNN (TempCNN),Sunflower,0.6957,0.5424,0.6095,59
-1D-CNN (TempCNN),Tobacco,0.5,0.8182,0.6207,33
-1D-CNN (TempCNN),Tur,0.3214,0.3462,0.3333,52
-1D-CNN (TempCNN),Urad,0.3125,0.2128,0.2532,47
-1D-CNN (TempCNN),Wheat,0.2069,0.2727,0.2353,22
-1D-CNN (TempCNN),MACRO_AVG,0.4373,0.4836,0.4436,3245
-1D-CNN (TempCNN),WEIGHTED_AVG,0.5617,0.5436,0.5457,3245
-1D-ResNet (ResNet-18),Arecanut,0.7692,0.7143,0.7407,14
-1D-ResNet (ResNet-18),Bajra,0.2222,0.1724,0.1942,58
-1D-ResNet (ResNet-18),Bengalgram,0.3953,0.4416,0.4172,77
-1D-ResNet (ResNet-18),Chilli,0.5385,0.5932,0.5645,59
-1D-ResNet (ResNet-18),Coconut,0.7344,0.7966,0.7642,59
-1D-ResNet (ResNet-18),Cotton,0.4235,0.3656,0.3924,227
-1D-ResNet (ResNet-18),Cowpea,0.3182,0.1296,0.1842,54
-1D-ResNet (ResNet-18),Fallow,0.8421,0.8421,0.8421,19
-1D-ResNet (ResNet-18),Ginger,0.4,0.15,0.2182,40
-1D-ResNet (ResNet-18),Greengram,0.2586,0.2113,0.2326,71
-1D-ResNet (ResNet-18),Groundnut,0.6312,0.6096,0.6202,146
-1D-ResNet (ResNet-18),Maize,0.3514,0.3628,0.357,339
-1D-ResNet (ResNet-18),Mixed,0.2308,0.2308,0.2308,13
-1D-ResNet (ResNet-18),Others,0.0,0.0,0.0,33
-1D-ResNet (ResNet-18),Paddy,0.7244,0.7477,0.7359,436
-1D-ResNet (ResNet-18),Ragi,0.3629,0.2848,0.3191,158
-1D-ResNet (ResNet-18),Sorghum,0.4321,0.3804,0.4046,92
-1D-ResNet (ResNet-18),Soyabean,0.485,0.4263,0.4538,190
-1D-ResNet (ResNet-18),Sugarcane,0.6649,0.8152,0.7324,947
-1D-ResNet (ResNet-18),Sunflower,0.6944,0.4237,0.5263,59
-1D-ResNet (ResNet-18),Tobacco,0.5952,0.7576,0.6667,33
-1D-ResNet (ResNet-18),Tur,0.3256,0.2692,0.2947,52
-1D-ResNet (ResNet-18),Urad,0.375,0.2553,0.3038,47
-1D-ResNet (ResNet-18),Wheat,0.1429,0.0909,0.1111,22
-1D-ResNet (ResNet-18),MACRO_AVG,0.4549,0.4196,0.4295,3245
-1D-ResNet (ResNet-18),WEIGHTED_AVG,0.5363,0.5593,0.5425,3245
-L-TAE (Temporal Attention),Arecanut,0.6667,1.0,0.8,14
-L-TAE (Temporal Attention),Bajra,0.2911,0.3966,0.3358,58
-L-TAE (Temporal Attention),Bengalgram,0.3838,0.4935,0.4318,77
-L-TAE (Temporal Attention),Chilli,0.507,0.6102,0.5538,59
-L-TAE (Temporal Attention),Coconut,0.5934,0.9153,0.72,59
-L-TAE (Temporal Attention),Cotton,0.4533,0.2996,0.3607,227
-L-TAE (Temporal Attention),Cowpea,0.2381,0.2778,0.2564,54
-L-TAE (Temporal Attention),Fallow,0.6154,0.8421,0.7111,19
-L-TAE (Temporal Attention),Ginger,0.4722,0.425,0.4474,40
-L-TAE (Temporal Attention),Greengram,0.3056,0.3099,0.3077,71
-L-TAE (Temporal Attention),Groundnut,0.5562,0.6781,0.6111,146
-L-TAE (Temporal Attention),Maize,0.3791,0.236,0.2909,339
-L-TAE (Temporal Attention),Mixed,0.2692,0.5385,0.359,13
-L-TAE (Temporal Attention),Others,0.1875,0.1818,0.1846,33
-L-TAE (Temporal Attention),Paddy,0.7265,0.7798,0.7522,436
-L-TAE (Temporal Attention),Ragi,0.3318,0.4494,0.3817,158
-L-TAE (Temporal Attention),Sorghum,0.4304,0.3696,0.3977,92
-L-TAE (Temporal Attention),Soyabean,0.4682,0.4263,0.4463,190
-L-TAE (Temporal Attention),Sugarcane,0.7616,0.7286,0.7447,947
-L-TAE (Temporal Attention),Sunflower,0.4697,0.5254,0.496,59
-L-TAE (Temporal Attention),Tobacco,0.5472,0.8788,0.6744,33
-L-TAE (Temporal Attention),Tur,0.3684,0.4038,0.3853,52
-L-TAE (Temporal Attention),Urad,0.4167,0.4255,0.4211,47
-L-TAE (Temporal Attention),Wheat,0.1923,0.2273,0.2083,22
-L-TAE (Temporal Attention),MACRO_AVG,0.443,0.5174,0.4699,3245
-L-TAE (Temporal Attention),WEIGHTED_AVG,0.5596,0.5599,0.5539,3245
-TWDTW (Sentinel-1 Only: RVI + BR),Arecanut,0.0233,0.1429,0.04,14
-TWDTW (Sentinel-1 Only: RVI + BR),Bajra,0.0143,0.0172,0.0156,58
-TWDTW (Sentinel-1 Only: RVI + BR),Bengalgram,0.0718,0.1688,0.1008,77
-TWDTW (Sentinel-1 Only: RVI + BR),Chilli,0.08,0.1356,0.1006,59
-TWDTW (Sentinel-1 Only: RVI + BR),Coconut,0.075,0.2034,0.1096,59
-TWDTW (Sentinel-1 Only: RVI + BR),Cotton,0.0694,0.0441,0.0539,227
-TWDTW (Sentinel-1 Only: RVI + BR),Cowpea,0.0192,0.0185,0.0189,54
-TWDTW (Sentinel-1 Only: RVI + BR),Fallow,0.0543,0.5263,0.0985,19
-TWDTW (Sentinel-1 Only: RVI + BR),Ginger,0.0341,0.075,0.0469,40
-TWDTW (Sentinel-1 Only: RVI + BR),Greengram,0.0619,0.0845,0.0714,71
-TWDTW (Sentinel-1 Only: RVI + BR),Groundnut,0.1532,0.1164,0.1323,146
-TWDTW (Sentinel-1 Only: RVI + BR),Maize,0.0873,0.059,0.0704,339
-TWDTW (Sentinel-1 Only: RVI + BR),Mixed,0.0402,0.6154,0.0755,13
-TWDTW (Sentinel-1 Only: RVI + BR),Others,0.032,0.1212,0.0506,33
-TWDTW (Sentinel-1 Only: RVI + BR),Paddy,0.473,0.2408,0.3191,436
-TWDTW (Sentinel-1 Only: RVI + BR),Ragi,0.0859,0.0886,0.0872,158
-TWDTW (Sentinel-1 Only: RVI + BR),Sorghum,0.0094,0.0109,0.0101,92
-TWDTW (Sentinel-1 Only: RVI + BR),Soyabean,0.233,0.1263,0.1638,190
-TWDTW (Sentinel-1 Only: RVI + BR),Sugarcane,0.5669,0.076,0.1341,947
-TWDTW (Sentinel-1 Only: RVI + BR),Sunflower,0.0957,0.1864,0.1264,59
-TWDTW (Sentinel-1 Only: RVI + BR),Tobacco,0.0376,0.2121,0.0639,33
-TWDTW (Sentinel-1 Only: RVI + BR),Tur,0.0222,0.0577,0.0321,52
-TWDTW (Sentinel-1 Only: RVI + BR),Urad,0.0846,0.234,0.1243,47
-TWDTW (Sentinel-1 Only: RVI + BR),Wheat,0.0227,0.1364,0.039,22
-TWDTW (Sentinel-1 Only: RVI + BR),MACRO_AVG,0.102,0.1541,0.0869,3245
-TWDTW (Sentinel-1 Only: RVI + BR),WEIGHTED_AVG,0.2796,0.1128,0.1293,3245
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Arecanut,0.2,0.9286,0.3291,14
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Bajra,0.1269,0.2931,0.1771,58
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Bengalgram,0.0824,0.1818,0.1134,77
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Chilli,0.1589,0.2881,0.2048,59
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Coconut,0.2786,0.661,0.392,59
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Cotton,0.1154,0.0529,0.0725,227
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Cowpea,0.0709,0.1667,0.0994,54
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Fallow,0.1271,0.7895,0.219,19
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Ginger,0.0312,0.175,0.053,40
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Greengram,0.0111,0.0282,0.0159,71
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Groundnut,0.0879,0.0548,0.0675,146
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Maize,0.125,0.0354,0.0552,339
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Mixed,0.0566,0.2308,0.0909,13
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Others,0.0209,0.1212,0.0357,33
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Paddy,0.6165,0.2913,0.3956,436
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Ragi,0.1449,0.1266,0.1351,158
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Sorghum,0.12,0.1304,0.125,92
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Soyabean,0.1875,0.0947,0.1259,190
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Sugarcane,0.6444,0.1225,0.2059,947
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Sunflower,0.0738,0.1525,0.0994,59
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Tobacco,0.1083,0.3939,0.1699,33
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Tur,0.087,0.2308,0.1263,52
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Urad,0.0252,0.0851,0.0388,47
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Wheat,0.0376,0.3182,0.0673,22
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),MACRO_AVG,0.1474,0.248,0.1423,3245
-TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),WEIGHTED_AVG,0.3379,0.1572,0.174,3245
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Arecanut,0.1857,0.9286,0.3095,14
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Bajra,0.0918,0.1552,0.1154,58
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Bengalgram,0.1074,0.2078,0.1416,77
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Chilli,0.1134,0.1864,0.141,59
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Coconut,0.4432,0.661,0.5306,59
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Cotton,0.1184,0.0396,0.0594,227
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Cowpea,0.0625,0.0556,0.0588,54
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Fallow,0.1118,0.8947,0.1988,19
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Ginger,0.049,0.175,0.0765,40
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Greengram,0.1481,0.2817,0.1942,71
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Groundnut,0.4091,0.1849,0.2547,146
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Maize,0.1556,0.0826,0.1079,339
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Mixed,0.0698,0.4615,0.1212,13
+Prithvi-EO-2.0-600M + LightGBM,MACRO_AVG,0.547,0.5073,0.5115,3245
+Prithvi-EO-2.0-600M + LightGBM,WEIGHTED_AVG,0.6076,0.6142,0.6058,3245
+1D-CNN (TempCNN),Arecanut,0.8235,1.0,0.9032,14
+1D-CNN (TempCNN),Bajra,0.2396,0.3966,0.2987,58
+1D-CNN (TempCNN),Bengalgram,0.3922,0.5195,0.4469,77
+1D-CNN (TempCNN),Chilli,0.5455,0.5085,0.5263,59
+1D-CNN (TempCNN),Coconut,0.5604,0.8644,0.68,59
+1D-CNN (TempCNN),Cotton,0.5,0.2115,0.2972,227
+1D-CNN (TempCNN),Cowpea,0.2568,0.3519,0.2969,54
+1D-CNN (TempCNN),Fallow,0.6429,0.9474,0.766,19
+1D-CNN (TempCNN),Ginger,0.2708,0.325,0.2955,40
+1D-CNN (TempCNN),Greengram,0.4157,0.5211,0.4625,71
+1D-CNN (TempCNN),Groundnut,0.6015,0.5479,0.5735,146
+1D-CNN (TempCNN),Maize,0.461,0.3658,0.4079,339
+1D-CNN (TempCNN),Mixed,0.2222,0.4615,0.3,13
+1D-CNN (TempCNN),Others,0.0893,0.1515,0.1124,33
+1D-CNN (TempCNN),Paddy,0.7926,0.7362,0.7634,436
+1D-CNN (TempCNN),Ragi,0.3319,0.481,0.3928,158
+1D-CNN (TempCNN),Sorghum,0.41,0.4457,0.4271,92
+1D-CNN (TempCNN),Soyabean,0.4425,0.5263,0.4808,190
+1D-CNN (TempCNN),Sugarcane,0.7837,0.6885,0.733,947
+1D-CNN (TempCNN),Sunflower,0.3404,0.5424,0.4183,59
+1D-CNN (TempCNN),Tobacco,0.5909,0.7879,0.6753,33
+1D-CNN (TempCNN),Tur,0.4915,0.5577,0.5225,52
+1D-CNN (TempCNN),Urad,0.3137,0.3404,0.3265,47
+1D-CNN (TempCNN),Wheat,0.0833,0.0909,0.087,22
+1D-CNN (TempCNN),MACRO_AVG,0.4417,0.5154,0.4664,3245
+1D-CNN (TempCNN),WEIGHTED_AVG,0.5838,0.5556,0.5605,3245
+1D-ResNet (ResNet-18),Arecanut,0.9167,0.7857,0.8462,14
+1D-ResNet (ResNet-18),Bajra,0.2593,0.3621,0.3022,58
+1D-ResNet (ResNet-18),Bengalgram,0.4082,0.5195,0.4571,77
+1D-ResNet (ResNet-18),Chilli,0.6458,0.5254,0.5794,59
+1D-ResNet (ResNet-18),Coconut,0.625,0.7627,0.687,59
+1D-ResNet (ResNet-18),Cotton,0.4877,0.348,0.4062,227
+1D-ResNet (ResNet-18),Cowpea,0.253,0.3889,0.3066,54
+1D-ResNet (ResNet-18),Fallow,0.7083,0.8947,0.7907,19
+1D-ResNet (ResNet-18),Ginger,0.3333,0.2,0.25,40
+1D-ResNet (ResNet-18),Greengram,0.4198,0.4789,0.4474,71
+1D-ResNet (ResNet-18),Groundnut,0.5511,0.6644,0.6025,146
+1D-ResNet (ResNet-18),Maize,0.4152,0.3392,0.3734,339
+1D-ResNet (ResNet-18),Mixed,0.2778,0.3846,0.3226,13
+1D-ResNet (ResNet-18),Others,0.1875,0.0909,0.1224,33
+1D-ResNet (ResNet-18),Paddy,0.7478,0.7683,0.7579,436
+1D-ResNet (ResNet-18),Ragi,0.3381,0.4494,0.3859,158
+1D-ResNet (ResNet-18),Sorghum,0.4744,0.4022,0.4353,92
+1D-ResNet (ResNet-18),Soyabean,0.466,0.4684,0.4672,190
+1D-ResNet (ResNet-18),Sugarcane,0.7571,0.7307,0.7437,947
+1D-ResNet (ResNet-18),Sunflower,0.5238,0.5593,0.541,59
+1D-ResNet (ResNet-18),Tobacco,0.6087,0.8485,0.7089,33
+1D-ResNet (ResNet-18),Tur,0.45,0.5192,0.4821,52
+1D-ResNet (ResNet-18),Urad,0.3953,0.3617,0.3778,47
+1D-ResNet (ResNet-18),Wheat,0.15,0.1364,0.1429,22
+1D-ResNet (ResNet-18),MACRO_AVG,0.475,0.4995,0.4807,3245
+1D-ResNet (ResNet-18),WEIGHTED_AVG,0.5766,0.5729,0.5712,3245
+L-TAE (Temporal Attention),Arecanut,0.7368,1.0,0.8485,14
+L-TAE (Temporal Attention),Bajra,0.2794,0.3276,0.3016,58
+L-TAE (Temporal Attention),Bengalgram,0.3235,0.4286,0.3687,77
+L-TAE (Temporal Attention),Chilli,0.5455,0.5085,0.5263,59
+L-TAE (Temporal Attention),Coconut,0.5833,0.8305,0.6853,59
+L-TAE (Temporal Attention),Cotton,0.4877,0.348,0.4062,227
+L-TAE (Temporal Attention),Cowpea,0.274,0.3704,0.315,54
+L-TAE (Temporal Attention),Fallow,0.8095,0.8947,0.85,19
+L-TAE (Temporal Attention),Ginger,0.4048,0.425,0.4146,40
+L-TAE (Temporal Attention),Greengram,0.4318,0.5352,0.478,71
+L-TAE (Temporal Attention),Groundnut,0.4919,0.6233,0.5498,146
+L-TAE (Temporal Attention),Maize,0.4638,0.3215,0.3798,339
+L-TAE (Temporal Attention),Mixed,0.2609,0.4615,0.3333,13
+L-TAE (Temporal Attention),Others,0.2069,0.1818,0.1935,33
+L-TAE (Temporal Attention),Paddy,0.7569,0.75,0.7535,436
+L-TAE (Temporal Attention),Ragi,0.3178,0.4747,0.3807,158
+L-TAE (Temporal Attention),Sorghum,0.45,0.3913,0.4186,92
+L-TAE (Temporal Attention),Soyabean,0.4424,0.5053,0.4717,190
+L-TAE (Temporal Attention),Sugarcane,0.7965,0.6653,0.725,947
+L-TAE (Temporal Attention),Sunflower,0.2963,0.5424,0.3832,59
+L-TAE (Temporal Attention),Tobacco,0.551,0.8182,0.6585,33
+L-TAE (Temporal Attention),Tur,0.5,0.5577,0.5273,52
+L-TAE (Temporal Attention),Urad,0.3265,0.3404,0.3333,47
+L-TAE (Temporal Attention),Wheat,0.1538,0.2727,0.1967,22
+L-TAE (Temporal Attention),MACRO_AVG,0.4538,0.5239,0.4791,3245
+L-TAE (Temporal Attention),WEIGHTED_AVG,0.581,0.5553,0.5609,3245
+TWDTW (Sentinel-1 Only: RVI + BR),Arecanut,0.0099,0.0714,0.0174,14
+TWDTW (Sentinel-1 Only: RVI + BR),Bajra,0.0,0.0,0.0,58
+TWDTW (Sentinel-1 Only: RVI + BR),Bengalgram,0.0585,0.1429,0.083,77
+TWDTW (Sentinel-1 Only: RVI + BR),Chilli,0.0833,0.0847,0.084,59
+TWDTW (Sentinel-1 Only: RVI + BR),Coconut,0.0622,0.2373,0.0986,59
+TWDTW (Sentinel-1 Only: RVI + BR),Cotton,0.113,0.0573,0.076,227
+TWDTW (Sentinel-1 Only: RVI + BR),Cowpea,0.0256,0.037,0.0303,54
+TWDTW (Sentinel-1 Only: RVI + BR),Fallow,0.0406,0.4211,0.0741,19
+TWDTW (Sentinel-1 Only: RVI + BR),Ginger,0.0482,0.1,0.065,40
+TWDTW (Sentinel-1 Only: RVI + BR),Greengram,0.0421,0.0563,0.0482,71
+TWDTW (Sentinel-1 Only: RVI + BR),Groundnut,0.1859,0.1986,0.1921,146
+TWDTW (Sentinel-1 Only: RVI + BR),Maize,0.2125,0.0501,0.0811,339
+TWDTW (Sentinel-1 Only: RVI + BR),Mixed,0.0319,0.6923,0.061,13
+TWDTW (Sentinel-1 Only: RVI + BR),Others,0.0326,0.1818,0.0553,33
+TWDTW (Sentinel-1 Only: RVI + BR),Paddy,0.483,0.195,0.2778,436
+TWDTW (Sentinel-1 Only: RVI + BR),Ragi,0.1183,0.0696,0.0876,158
+TWDTW (Sentinel-1 Only: RVI + BR),Sorghum,0.0294,0.0326,0.0309,92
+TWDTW (Sentinel-1 Only: RVI + BR),Soyabean,0.1532,0.1789,0.165,190
+TWDTW (Sentinel-1 Only: RVI + BR),Sugarcane,0.5489,0.0771,0.1352,947
+TWDTW (Sentinel-1 Only: RVI + BR),Sunflower,0.0719,0.2034,0.1062,59
+TWDTW (Sentinel-1 Only: RVI + BR),Tobacco,0.0368,0.1515,0.0592,33
+TWDTW (Sentinel-1 Only: RVI + BR),Tur,0.0,0.0,0.0,52
+TWDTW (Sentinel-1 Only: RVI + BR),Urad,0.0887,0.234,0.1287,47
+TWDTW (Sentinel-1 Only: RVI + BR),Wheat,0.0263,0.1364,0.0441,22
+TWDTW (Sentinel-1 Only: RVI + BR),MACRO_AVG,0.1043,0.1504,0.0834,3245
+TWDTW (Sentinel-1 Only: RVI + BR),WEIGHTED_AVG,0.289,0.1109,0.1277,3245
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Arecanut,0.13,0.9286,0.2281,14
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Bajra,0.0943,0.1724,0.122,58
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Bengalgram,0.0913,0.2468,0.1333,77
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Chilli,0.1404,0.2712,0.185,59
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Coconut,0.254,0.8136,0.3871,59
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Cotton,0.0816,0.0176,0.029,227
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Cowpea,0.0333,0.0741,0.046,54
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Fallow,0.1197,0.7368,0.2059,19
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Ginger,0.0272,0.1,0.0428,40
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Greengram,0.0121,0.0282,0.0169,71
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Groundnut,0.1325,0.0753,0.0961,146
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Maize,0.1,0.0206,0.0342,339
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Mixed,0.0597,0.3077,0.1,13
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Others,0.0244,0.1212,0.0406,33
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Paddy,0.6598,0.4404,0.5282,436
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Ragi,0.1294,0.1392,0.1341,158
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Sorghum,0.1882,0.1739,0.1808,92
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Soyabean,0.1395,0.0947,0.1129,190
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Sugarcane,0.6066,0.0781,0.1384,947
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Sunflower,0.0656,0.1356,0.0884,59
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Tobacco,0.0987,0.4545,0.1622,33
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Tur,0.0958,0.3077,0.1461,52
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Urad,0.0355,0.1064,0.0532,47
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),Wheat,0.0479,0.3636,0.0847,22
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),MACRO_AVG,0.1403,0.2587,0.1373,3245
+TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),WEIGHTED_AVG,0.3261,0.1646,0.1669,3245
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Arecanut,0.1193,0.9286,0.2114,14
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Bajra,0.0825,0.1379,0.1032,58
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Bengalgram,0.1056,0.1948,0.137,77
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Chilli,0.1,0.2034,0.1341,59
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Coconut,0.4111,0.6271,0.4966,59
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Cotton,0.1077,0.0308,0.0479,227
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Cowpea,0.0556,0.0556,0.0556,54
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Fallow,0.1241,0.8947,0.2179,19
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Ginger,0.0549,0.125,0.0763,40
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Greengram,0.1176,0.1972,0.1474,71
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Groundnut,0.0866,0.137,0.1061,146
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Maize,0.2308,0.0708,0.1084,339
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Mixed,0.075,0.4615,0.129,13
 TWDTW (Sentinel-1 + Sentinel-2 Combined),Others,0.0393,0.2121,0.0664,33
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Paddy,0.7671,0.3853,0.513,436
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Ragi,0.1633,0.2595,0.2005,158
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Sorghum,0.0609,0.0761,0.0676,92
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Soyabean,0.1139,0.1421,0.1265,190
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Sugarcane,0.642,0.1742,0.2741,947
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Sunflower,0.3043,0.2373,0.2667,59
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Tobacco,0.1286,0.5455,0.2081,33
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Paddy,0.691,0.4564,0.5497,436
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Ragi,0.1315,0.1772,0.1509,158
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Sorghum,0.0603,0.0761,0.0673,92
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Soyabean,0.1284,0.1,0.1124,190
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Sugarcane,0.5983,0.0739,0.1316,947
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Sunflower,0.3276,0.322,0.3248,59
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Tobacco,0.1013,0.7273,0.1778,33
 TWDTW (Sentinel-1 + Sentinel-2 Combined),Tur,0.1136,0.1923,0.1429,52
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Urad,0.0544,0.1702,0.0825,47
-TWDTW (Sentinel-1 + Sentinel-2 Combined),Wheat,0.0223,0.1818,0.0398,22
-TWDTW (Sentinel-1 + Sentinel-2 Combined),MACRO_AVG,0.1865,0.2871,0.1791,3245
-TWDTW (Sentinel-1 + Sentinel-2 Combined),WEIGHTED_AVG,0.3807,0.2077,0.2331,3245
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Urad,0.046,0.1702,0.0724,47
+TWDTW (Sentinel-1 + Sentinel-2 Combined),Wheat,0.0212,0.1818,0.0379,22
+TWDTW (Sentinel-1 + Sentinel-2 Combined),MACRO_AVG,0.1637,0.2814,0.1585,3245
+TWDTW (Sentinel-1 + Sentinel-2 Combined),WEIGHTED_AVG,0.3476,0.1775,0.1839,3245

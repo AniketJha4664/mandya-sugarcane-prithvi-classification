@@ -216,12 +216,38 @@ def _smooth_single_timeseries(
     return curves, stats, valid_counts
 
 
-def load_uploaded_vector_gdf(file_path: Path) -> Any:
-    """Load .geojson / .json / .gpkg / .kml / zipped .shp into clean WGS84 2D GeoDataFrame."""
+def load_uploaded_vector_gdf(file_path: Path | str) -> Any:
+    """Load .geojson / .json / .gpkg / .kml / zipped .shp / .tif GeoTIFF into clean WGS84 2D GeoDataFrame."""
     import geopandas as gpd
     from shapely import force_2d
+    from shapely.geometry import box
 
+    file_path = Path(file_path)
     suffix = file_path.suffix.lower()
+    if suffix in {".tif", ".tiff"}:
+        import rasterio
+
+        with rasterio.open(file_path) as src:
+            arr = src.read(1)
+            nodata = src.nodata if src.nodata is not None else 255
+            rows, cols = np.where(arr != nodata)
+            if len(rows) == 0:
+                rows, cols = np.where(np.ones_like(arr, dtype=bool))
+            if len(rows) > 100:
+                pick = np.linspace(0, len(rows) - 1, 100, dtype=int)
+                rows, cols = rows[pick], cols[pick]
+            xs, ys = rasterio.transform.xy(src.transform, rows, cols)
+            rx, ry = abs(float(src.res[0])) / 2.0, abs(float(src.res[1])) / 2.0
+            geoms = [box(x - rx, y - ry, x + rx, y + ry) for x, y in zip(xs, ys)]
+            gdf = gpd.GeoDataFrame(
+                {"pixel_val": arr[rows, cols].astype(int)},
+                geometry=geoms,
+                crs=src.crs or "EPSG:4326",
+            )
+            if gdf.crs.to_epsg() != 4326:
+                gdf = gdf.to_crs("EPSG:4326")
+            return gdf
+
     if suffix == ".zip":
         extract_dir = file_path.parent / "_unzipped"
         extract_dir.mkdir(parents=True, exist_ok=True)
@@ -330,6 +356,10 @@ class LiveCropPredictor:
         self.classes: list[str] = list(self.meta["classes"])
         self.n_classes = len(self.classes)
         self.n_folds = int(self.meta.get("n_folds", 5))
+        self.n_pca = int(self.meta.get("n_pca", 160))
+        self.dl_dual_branch = bool(self.meta.get("dl_dual_branch", False))
+        self.dl_static_dim = int(self.meta.get("dl_static_dim", self.n_pca))
+        self.extra_feature_cols: list[str] = list(self.meta.get("extra_feature_cols", []))
         self.sugarcane_idx = int(self.meta["sugarcane_idx"])
         self.ts_feature_cols: list[str] = list(self.meta["ts_feature_cols"])
         self.elapsed_days = np.array(self.meta["elapsed_days"], dtype=np.float32)
@@ -457,11 +487,19 @@ class LiveCropPredictor:
                 dl_mod = _lazy_src("05_train_dl_and_svm")
                 n_cls = 2 if task == "binary" else self.n_classes
                 fold_nets: list[Any] = []
+                if self.dl_dual_branch:
+                    ab_mod = _lazy_src("07_feature_ablation")
+                    anc_dim = max(0, self.dl_static_dim - self.n_pca)
                 for f in range(self.n_folds):
                     ckpt = self.bundle_dir / f"s1s2_{dl_arch}_{task}_fold{f}.pt"
                     if not ckpt.exists():
                         raise FileNotFoundError(f"Missing fold checkpoint {ckpt}. Run `src/10_train_live_production.py`.")
-                    net = dl_mod.build_dl_model(dl_arch, n_cls, self.elapsed_days, 0).to(self.device)
+                    if self.dl_dual_branch:
+                        net = ab_mod.LateFusionBackboneNet(
+                            dl_arch, 5, n_cls, self.elapsed_days, prithvi_dim=self.n_pca, anc_dim=anc_dim
+                        ).to(self.device)
+                    else:
+                        net = dl_mod.build_dl_model(dl_arch, n_cls, self.elapsed_days, 0).to(self.device)
                     net.load_state_dict(torch.load(ckpt, map_location=self.device))
                     net.eval()
                     fold_nets.append(net)
@@ -484,8 +522,8 @@ class LiveCropPredictor:
                     "std": tw["std"].astype(np.float64),
                     "prototypes": tw["prototypes"].astype(np.float64),  # (C, K, 24, D)
                     "n_prototypes": int(tw["n_prototypes"]),
-                    "tau_bin": float(tw["tau_bin"]),
-                    "tau_mc": float(tw["tau_mc"]),
+                    "knn_k": int(tw["knn_k"]) if "knn_k" in tw.files else 7,
+                    "tau": float(tw["tau"]) if "tau" in tw.files else 0.25,
                     "thresh_bin": float(tw["thresh_bin"]),
                     "weights": 1.0 / (1.0 + np.exp(-alpha * (dt - beta))),
                 }
@@ -508,20 +546,43 @@ class LiveCropPredictor:
     # Dedicated Model Predictors (Registered in self.MODEL_REGISTRY)
     # -----------------------------------------------------------------------
 
+    def _build_fold_extra_and_z(
+        self, feat_bundle: dict[str, Any], f: int, n_samples: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Build fold-imputed (SWIR NDMI/NBR + Ancillary + coords) and 160-d Prithvi PCA."""
+        emb = feat_bundle.get("emb")
+        if emb is None:
+            emb = np.zeros((n_samples, 1280), dtype=np.float32)
+        sc = self._get_sklearn_model(f"prithvi_scaler_fold{f}.joblib")
+        pca = self._get_sklearn_model(f"prithvi_pca_fold{f}.joblib")
+        z_p = pca.transform(sc.transform(emb)).astype(np.float32)
+
+        med_path = self.bundle_dir / f"extra_medians_fold{f}.joblib"
+        if med_path.exists():
+            med = self._get_sklearn_model(f"extra_medians_fold{f}.joblib")
+            ex = np.tile(med[None, :], (n_samples, 1)).astype(np.float32)
+            swir = feat_bundle.get("swir_mat")
+            if swir is not None and swir.shape[1] <= ex.shape[1]:
+                ex[:, : swir.shape[1]] = swir.astype(np.float32)
+            coords = feat_bundle.get("coords_mat")
+            if coords is not None and ex.shape[1] >= 2:
+                ex[:, -2:] = coords.astype(np.float32)
+        else:
+            ex = np.zeros((n_samples, 0), dtype=np.float32)
+        return ex, z_p
+
     def _predict_prithvi_gbdt(
         self, feat_bundle: dict[str, Any], gbdt_kind: str, model_name: str
     ) -> tuple[np.ndarray, np.ndarray, float, str]:
         X_ts = np.nan_to_num(feat_bundle["X_ts"], nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
-        emb = feat_bundle.get("emb")
-        if emb is None:
+        if feat_bundle.get("emb") is None:
             raise RuntimeError(f"Model '{model_name}' requires Prithvi-EO-2.0-600M embeddings (`emb` is None).")
 
         p_bin_folds: list[np.ndarray] = []
         p_mc_folds: list[np.ndarray] = []
         for f in range(self.n_folds):
-            sc = self._get_sklearn_model(f"prithvi_scaler_fold{f}.joblib")
-            pca = self._get_sklearn_model(f"prithvi_pca_fold{f}.joblib")
-            X_f = np.hstack([X_ts, pca.transform(sc.transform(emb)).astype(np.float32)])
+            ex_f, z_p = self._build_fold_extra_and_z(feat_bundle, f, len(X_ts))
+            X_f = np.hstack([X_ts, ex_f, z_p]) if ex_f.shape[1] > 0 else np.hstack([X_ts, z_p])
             clf_b = self._get_sklearn_model(f"prithvi_{gbdt_kind}_binary_fold{f}.joblib")
             clf_m = self._get_sklearn_model(f"prithvi_{gbdt_kind}_multiclass_fold{f}.joblib")
             p_bin_folds.append(clf_b.predict_proba(X_f)[:, 1].astype(np.float64))
@@ -550,8 +611,16 @@ class LiveCropPredictor:
             for f in range(self.n_folds):
                 X_s = ((X_seq - self.seq_means[f : f + 1]) / self.seq_stds[f : f + 1]).astype(np.float32)
                 x_t = torch.from_numpy(X_s).to(self.device)
-                p_bin_folds.append(F.softmax(nets_b[f](x_t), dim=-1)[:, 1].cpu().numpy().astype(np.float64))
-                p_mc_folds.append(F.softmax(nets_m[f](x_t), dim=-1).cpu().numpy().astype(np.float64))
+                if self.dl_dual_branch:
+                    ex_f, z_p = self._build_fold_extra_and_z(feat_bundle, f, len(X_seq))
+                    st_sc = self._get_sklearn_model(f"static_scaler_fold{f}.joblib")
+                    st_raw = np.hstack([z_p, ex_f])
+                    st_t = torch.from_numpy(st_sc.transform(st_raw).astype(np.float32)).to(self.device)
+                    p_bin_folds.append(F.softmax(nets_b[f](x_t, st_t), dim=-1)[:, 1].cpu().numpy().astype(np.float64))
+                    p_mc_folds.append(F.softmax(nets_m[f](x_t, st_t), dim=-1).cpu().numpy().astype(np.float64))
+                else:
+                    p_bin_folds.append(F.softmax(nets_b[f](x_t), dim=-1)[:, 1].cpu().numpy().astype(np.float64))
+                    p_mc_folds.append(F.softmax(nets_m[f](x_t), dim=-1).cpu().numpy().astype(np.float64))
 
         p_bin = np.mean(p_bin_folds, axis=0)
         p_mc = np.mean(p_mc_folds, axis=0)
@@ -627,13 +696,22 @@ class LiveCropPredictor:
                             dp[a, b] = local[a, b] + pv
                     raw_d[i, p] = dp[m - 1, m - 1] / m
 
-        dists = raw_d.reshape(len(X_sub_z), n_cls, n_proto).min(axis=2)  # (N, C)
-        d_sc = dists[:, self.sugarcane_idx]
-        non_sc = [c for c in range(self.n_classes) if c != self.sugarcane_idx]
-        d_non_sc = dists[:, non_sc].min(axis=1)
+        n = len(X_sub_z)
+        proto_classes = np.repeat(np.arange(n_cls, dtype=np.int64), n_proto)
+        k_nn = min(int(ref["knn_k"]), raw_d.shape[1])
+        top_idx = np.argpartition(raw_d, kth=k_nn - 1, axis=1)[:, :k_nn]
+        top_d = np.take_along_axis(raw_d, top_idx, axis=1)
+        top_cls = proto_classes[top_idx]
 
-        p_bin = softmax(-np.column_stack([d_non_sc, d_sc]) / ref["tau_bin"], axis=1)[:, 1]
-        p_mc = softmax(-dists / ref["tau_mc"], axis=1)
+        d_min = top_d.min(axis=1, keepdims=True)
+        w = np.exp(-(top_d - d_min) / max(float(ref["tau"]), 0.05))
+        w /= np.maximum(w.sum(axis=1, keepdims=True), 1e-12)
+
+        p_mc = np.zeros((n, n_cls), dtype=np.float64)
+        np.add.at(p_mc, (np.arange(n)[:, None], top_cls), w)
+        p_mc = 0.995 * p_mc + 0.005 / n_cls
+        p_mc /= p_mc.sum(axis=1, keepdims=True)
+        p_bin = p_mc[:, self.sugarcane_idx]
         return p_bin, p_mc, float(ref["thresh_bin"]), MODEL_SPECS[model_name]["badge"]
 
     # -----------------------------------------------------------------------
@@ -1146,8 +1224,9 @@ class LiveCropPredictor:
         X_seq_arr = np.asarray(X_seq_list, dtype=np.float32)
 
         emb_arr = None
+        swir_mat = None
         t_chip_sec = 0.0
-        if need_prithvi:
+        if (need_prithvi or (self.dl_dual_branch and MODEL_SPECS[model_name]["requires_torch"])) and self.prithvi_available:
             t_c0 = time.perf_counter()
             bimonthly_wins, years, doys = build_dynamic_bimonthly_windows(start_date, end_date)
             chips = np.empty((n_poly, 6, len(bimonthly_wins), chips_mod.CHIP_SIZE, chips_mod.CHIP_SIZE), dtype=np.int16)
@@ -1163,6 +1242,16 @@ class LiveCropPredictor:
                     if done_cnt % 5 == 0 or done_cnt == n_poly:
                         _upd(0.45 + 0.40 * (done_cnt / n_poly), f"Fetched Prithvi chip {done_cnt}/{n_poly}...")
 
+            center = chips[:, :, :, 14:18, 14:18].astype(np.float32)
+            center = np.where(center < 0, np.nan, center)
+            b_m = np.nan_to_num(np.nanmean(center, axis=(3, 4)), nan=0.0)
+            ndmi = np.clip((b_m[:, 3, :] - b_m[:, 4, :]) / (b_m[:, 3, :] + b_m[:, 4, :] + 1e-4), -1.0, 1.0)
+            nbr = np.clip((b_m[:, 3, :] - b_m[:, 5, :]) / (b_m[:, 3, :] + b_m[:, 5, :] + 1e-4), -1.0, 1.0)
+            swir_mat = np.column_stack([
+                ndmi, ndmi.min(axis=1), ndmi.max(axis=1), ndmi.mean(axis=1), ndmi.std(axis=1),
+                nbr, nbr.min(axis=1), nbr.max(axis=1), nbr.mean(axis=1), nbr.std(axis=1),
+            ]).astype(np.float32)
+
             t_coords = np.broadcast_to(np.stack([years, doys], axis=1)[None, :, :], (n_poly, 6, 2)).astype(np.float32).copy()
             l_coords = np.column_stack([lat_arr, lon_arr]).astype(np.float32)
             _upd(0.88, "Computing CUDA FP16 Prithvi-EO-2.0-600M-TL embeddings...")
@@ -1170,7 +1259,8 @@ class LiveCropPredictor:
             t_chip_sec = time.perf_counter() - t_c0
 
         _upd(0.95, f"Running {model_name} across all polygons...")
-        feat_batch = {"X_ts": X_ts_arr, "X_seq": X_seq_arr, "emb": emb_arr}
+        coords_mat = np.column_stack([lat_arr, lon_arr]).astype(np.float32)
+        feat_batch = {"X_ts": X_ts_arr, "X_seq": X_seq_arr, "emb": emb_arr, "swir_mat": swir_mat, "coords_mat": coords_mat}
         p_bin_arr, p_mc_arr, thresh_bin, mode_badge = self.MODEL_REGISTRY[model_name](feat_batch)
 
         pred_idx = np.argmax(p_mc_arr, axis=1)

@@ -45,6 +45,7 @@ Thumbs.db
 !outputs/
 !outputs/metrics/
 !outputs/figures/
+!outputs/reports/
 !outputs/maps/
 !outputs/maps/*.png
 !outputs/maps/*.pdf
