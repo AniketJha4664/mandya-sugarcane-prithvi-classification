@@ -1,0 +1,9 @@
+task,model_a,model_b,n_samples,both_correct,a_only_correct,b_only_correct,both_wrong,mcnemar_chi2,p_value,significant_p05,significant_p01
+binary,Prithvi + S1/S2 XGBoost,Prithvi + S1/S2 LightGBM,7083,6185,150,119,629,3.345724907063197,0.06737979387682501,False,False
+binary,Prithvi + S1/S2 XGBoost,InceptionTime (S1+S2),7083,6130,205,224,524,0.7552447552447552,0.3848207735230651,False,False
+binary,Prithvi + S1/S2 LightGBM,InceptionTime (S1+S2),7083,6089,215,265,514,5.002083333333333,0.025316827357734776,True,False
+binary,Prithvi + S1/S2 XGBoost,TWDTW (S1+S2),7083,5832,503,279,469,63.592071611253196,1.530438935030012e-15,True,True
+multiclass,MultiModal Fusion (Prithvi+S1+S2),InceptionTime (S1+S2),7083,2770,981,951,2381,0.4353002070393375,0.5093996118844367,False,False
+multiclass,MultiModal Fusion (Prithvi+S1+S2),TempCNN (S1+S2),7083,2629,1122,920,2412,19.785014691478942,8.665944198234155e-06,True,True
+multiclass,InceptionTime (S1+S2),TempCNN (S1+S2),7083,3023,698,526,2836,23.889705882352942,1.020158206374309e-06,True,True
+multiclass,MultiModal Fusion (Prithvi+S1+S2),TWDTW (S1+S2),7083,1739,2012,483,2849,935.7851703406814,1.6320041407541298e-205,True,True

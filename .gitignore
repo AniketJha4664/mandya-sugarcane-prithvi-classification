@@ -45,3 +45,9 @@ Thumbs.db
 !outputs/maps/
 !outputs/maps/*.png
 !outputs/maps/*.pdf
+
+.env
+
+data/processed/
+
+outputs/models/
