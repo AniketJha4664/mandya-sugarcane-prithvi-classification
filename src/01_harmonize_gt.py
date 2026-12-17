@@ -32,6 +32,7 @@ GT_SOURCES = [
     RAW_DIR / "FInal_GT",
     RAW_DIR / "Grount Truth",
     RAW_DIR / "Mandya_Hobli_sugracane.shp",
+    RAW_DIR / "Final_Comepting _Sugarcane Crop",
 ]
 DISTRICT_BOUNDARY_PATH = RAW_DIR / "District Boundary" / "District.shp"
 
@@ -79,6 +80,14 @@ CROP_CANONICAL_MAP = {
     "banana": "Banana",
     "mangoes": "Mangoes",
     "mango": "Mangoes",
+    "bajra": "Bajra",
+    "bengalgram": "Bengalgram",
+    "gram": "Bengalgram",
+    "red chillies (mirchie)": "Chilli",
+    "chilli": "Chilli",
+    "sunflower": "Sunflower",
+    "wheat": "Wheat",
+    "cowpea": "Cowpea",
 }
 
 DISTRICT_NORMALIZE_MAP = {
@@ -96,10 +105,14 @@ DISTRICT_NORMALIZE_MAP = {
     "yadgir": "Yadgir",
     "bidar": "Bidar",
     "dharwad": "Dharwad",
+    "bagalkot": "Bagalkote",
+    "bagalkote": "Bagalkote",
 }
 
 FILENAME_DISTRICT_PREFIXES = [
     ("davanagere", "Davanagere"),
+    ("bagalkote", "Bagalkote"),
+    ("bagalkot", "Bagalkote"),
     ("belagavi", "Belagavi"),
     ("bidar", "Bidar"),
     ("dharwad", "Dharwad"),
@@ -165,8 +178,12 @@ def parse_crop_and_stage(raw_name: str) -> tuple[str, str | None]:
 
 
 def extract_unified_crop_columns(gdf: gpd.GeoDataFrame, rel_path: str) -> pd.DataFrame:
-    """Coalesce Crop_Name, cropName, and Name (ignoring CCode) into canonical labels."""
-    label_cols = [c for c in ("Crop_Name", "cropName", "Name") if c in gdf.columns]
+    """Coalesce Crop_Name1, Crop_Name, Crop_name, CropName, cropName, and Name (ignoring CCode)."""
+    label_cols = [
+        c
+        for c in ("Crop_Name1", "Crop_Name", "Crop_name", "CropName", "cropName", "Name")
+        if c in gdf.columns
+    ]
     if not label_cols:
         raise ValueError(f"No recognized crop label columns in {rel_path}")
 
@@ -221,7 +238,11 @@ def infer_district(gdf: gpd.GeoDataFrame, shp_path: Path) -> pd.Series:
     if not fallback:
         raise ValueError(f"Cannot infer fallback district from filename: {shp_path}")
 
-    attr_cols = [c for c in ("districtNa", "kgisdistri", "District", "district") if c in gdf.columns]
+    attr_cols = [
+        c
+        for c in ("District_N", "districtNa", "kgisdistri", "District", "district")
+        if c in gdf.columns
+    ]
     resolved: list[str] = []
     for idx in range(len(gdf)):
         raw_dist = ""
@@ -251,6 +272,14 @@ def infer_season_and_folder(rel_path: str) -> tuple[str, str]:
         return "Grount Truth", "Summer_2025"
     if rel_path == "Mandya_Hobli_sugracane.shp":
         return "Mandya_Hobli_sugracane.shp", "Annual_Hobli"
+    if rel_path.startswith("Final_Comepting _Sugarcane Crop/"):
+        rel_lower = rel_path.lower()
+        if "kharif" in rel_lower:
+            return "Final_Comepting _Sugarcane Crop", "Kharif_2025"
+        if "rabi" in rel_lower:
+            return "Final_Comepting _Sugarcane Crop", "Rabi_2025"
+        if "summer" in rel_lower:
+            return "Final_Comepting _Sugarcane Crop", "Summer_2025"
     raise ValueError(f"Unexpected GT shapefile path: {rel_path}")
 
 
@@ -283,6 +312,8 @@ def source_priority(rel_path: str) -> int:
         return 2
     if rel_path.startswith("Grount Truth/Summer/"):
         return 3
+    if rel_path.startswith("Final_Comepting _Sugarcane Crop/"):
+        return 5
     return 4
 
 
@@ -367,7 +398,11 @@ def align_districts_with_boundary(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     matched = joined["KGISDist_1"].dropna()
     if not matched.empty:
         gdf = gdf.copy()
-        gdf.loc[matched.index, "district"] = matched.values
+        norm_matched = [
+            DISTRICT_NORMALIZE_MAP.get(clean_str(v).lower(), clean_str(v))
+            for v in matched.values
+        ]
+        gdf.loc[matched.index, "district"] = norm_matched
     return gdf
 
 
@@ -411,48 +446,164 @@ def group_rare_classes_and_target(
     return gdf
 
 
+def preserve_v1_sample_ids(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """Preserve sample_id values from master_gt.gpkg for matched polygons and assign sequential IDs to new ones."""
+    gdf = gdf.copy()
+    v1_path = PROCESSED_DIR / "master_gt.gpkg"
+    if not v1_path.exists():
+        gdf.insert(0, "sample_id", np.arange(1, len(gdf) + 1, dtype=int))
+        return gdf
+
+    v1 = gpd.read_file(v1_path, layer="ground_truth")
+    v1_utm = v1.to_crs(METRIC_CRS).geometry.centroid
+    v1_coords = np.column_stack([v1_utm.x.to_numpy(), v1_utm.y.to_numpy()])
+    v1_ids = v1["sample_id"].to_numpy(dtype=int)
+
+    cur_coords = gdf[["utm_x", "utm_y"]].to_numpy()
+    dists, nearest_idx = cKDTree(v1_coords).query(cur_coords, k=1)
+
+    assigned = np.full(len(gdf), -1, dtype=int)
+    used_v1_ids: set[int] = set()
+    # Match exact / <1m first, then <= DEDUP_RADIUS_M ties in ascending distance
+    candidate_order = np.argsort(dists)
+    for row_i in candidate_order:
+        if dists[row_i] <= 1.0:
+            v1_id = int(v1_ids[nearest_idx[row_i]])
+            if v1_id not in used_v1_ids:
+                assigned[row_i] = v1_id
+                used_v1_ids.add(v1_id)
+
+    missing_v1 = set(int(x) for x in v1_ids) - used_v1_ids
+    if missing_v1:
+        raise RuntimeError(
+            f"Failed to preserve {len(missing_v1)} v1 sample_ids (e.g. {sorted(missing_v1)[:5]})."
+        )
+
+    next_id = int(v1_ids.max()) + 1
+    new_mask = assigned < 0
+    new_indices = np.where(new_mask)[0]
+    assigned[new_indices] = np.arange(next_id, next_id + len(new_indices), dtype=int)
+
+    gdf.insert(0, "sample_id", assigned)
+    gdf = gdf.sort_values("sample_id").reset_index(drop=True)
+    print(f"Preserved {len(used_v1_ids)} v1 sample_ids; assigned {len(new_indices)} new IDs ({next_id}..{next_id + max(len(new_indices) - 1, 0)}).")
+    return gdf
+
+
 def assign_spatial_cv_folds(
     gdf: gpd.GeoDataFrame,
     block_size_m: float = BLOCK_SIZE_M,
     n_splits: int = N_FOLDS,
     random_state: int = RANDOM_STATE,
 ) -> gpd.GeoDataFrame:
-    """Assign 5-fold StratifiedGroupKFold splits grouped by 5 km UTM spatial blocks."""
+    """Create strict 80% Train / 20% Locked Holdout split and 5-fold StratifiedGroupKFold inside train_80pct."""
     gdf = gdf.copy()
     bx = np.floor(gdf["utm_x"].to_numpy() / block_size_m).astype(int)
     by = np.floor(gdf["utm_y"].to_numpy() / block_size_m).astype(int)
     gdf["spatial_block"] = [f"{x}_{y}" for x, y in zip(bx, by)]
 
-    sgkf = StratifiedGroupKFold(
-        n_splits=n_splits, shuffle=True, random_state=random_state
-    )
-    fold_ids = np.full(len(gdf), -1, dtype=int)
-    for fold_idx, (_, val_idx) in enumerate(
-        sgkf.split(gdf, y=gdf["crop_label"], groups=gdf["spatial_block"])
-    ):
-        fold_ids[val_idx] = fold_idx
+    sgkf_split = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=random_state)
+    best_score = float("inf")
+    best_test_mask = None
+    crops = gdf["crop_label"].to_numpy()
+    class_counts = gdf["crop_label"].value_counts()
 
-    if (fold_ids < 0).any():
-        raise RuntimeError("Failed to assign fold_id to all samples.")
+    for _, candidate_test_idx in sgkf_split.split(gdf, y=crops, groups=gdf["spatial_block"]):
+        cand_mask = np.zeros(len(gdf), dtype=bool)
+        cand_mask[candidate_test_idx] = True
+        score = 0.0
+        for cls_name, tot_n in class_counts.items():
+            test_n = int((crops[cand_mask] == cls_name).sum())
+            train_n = int(tot_n - test_n)
+            target_test = max(1.0, 0.2 * tot_n)
+            score += abs(test_n - target_test) / target_test
+            if test_n == 0 or train_n < 5:
+                score += 1000.0
+        if score < best_score:
+            best_score = score
+            best_test_mask = cand_mask
+
+    assert best_test_mask is not None
+    is_test = best_test_mask.copy()
+
+    # Check if any crop class still has <15% test share or 0 test samples; fix greedily by block if >=2 blocks, else within-class stratified
+    rng = np.random.default_rng(random_state)
+    for cls_name, tot_n in class_counts.items():
+        cls_mask = crops == cls_name
+        test_n = int((cls_mask & is_test).sum())
+        target_n = max(1, int(round(0.2 * tot_n)))
+        if test_n == 0:
+            cls_blocks = pd.Series(gdf.loc[cls_mask, "spatial_block"]).unique().tolist()
+            if len(cls_blocks) >= 2:
+                # Pick block whose count is closest to target_n without emptying other crops in train
+                best_blk = None
+                best_diff = float("inf")
+                for blk in cls_blocks:
+                    blk_mask = gdf["spatial_block"].to_numpy() == blk
+                    blk_cls_n = int((blk_mask & cls_mask).sum())
+                    # Verify no other class loses all train samples if this block moves to test
+                    safe = True
+                    for other_cls in np.unique(crops[blk_mask]):
+                        rem_train = int(((crops == other_cls) & (~is_test) & (~blk_mask)).sum())
+                        if rem_train < 4:
+                            safe = False
+                            break
+                    if safe and abs(blk_cls_n - target_n) < best_diff:
+                        best_diff = abs(blk_cls_n - target_n)
+                        best_blk = blk
+                if best_blk is not None:
+                    is_test[gdf["spatial_block"].to_numpy() == best_blk] = True
+                    continue
+            # Fallback only when single spatial block prevents block-level 80/20
+            cls_indices = np.where(cls_mask)[0]
+            chosen = rng.choice(cls_indices, size=target_n, replace=False)
+            is_test[chosen] = True
+
+    gdf["split"] = np.where(is_test, "test_20pct", "train_80pct")
+
+    # Assign 5-fold StratifiedGroupKFold inside train_80pct (test_20pct receives fold_id = -1)
+    fold_ids = np.full(len(gdf), -1, dtype=int)
+    train_mask = ~is_test
+    train_df = gdf.loc[train_mask]
+    sgkf_cv = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+    train_indices = np.where(train_mask)[0]
+    for fold_idx, (_, val_rel_idx) in enumerate(
+        sgkf_cv.split(train_df, y=train_df["crop_label"], groups=train_df["spatial_block"])
+    ):
+        fold_ids[train_indices[val_rel_idx]] = fold_idx
+
+    if (fold_ids[train_mask] < 0).any():
+        raise RuntimeError("Failed to assign fold_id to all train_80pct samples.")
     gdf["fold_id"] = fold_ids
     return gdf
 
 
 def verify_outputs(gdf: gpd.GeoDataFrame) -> None:
-    """Run integrity assertions on deduplication, spatial blocking, and targets."""
+    """Run integrity assertions on deduplication, 80/20 split, spatial blocking, and targets."""
     coords = gdf[["utm_x", "utm_y"]].to_numpy()
     remaining_pairs = cKDTree(coords).query_pairs(r=DEDUP_RADIUS_M)
     assert len(remaining_pairs) == 0, f"Found {len(remaining_pairs)} pairs within 5m!"
 
-    block_folds = gdf.groupby("spatial_block")["fold_id"].nunique()
+    train_gdf = gdf[gdf["split"] == "train_80pct"]
+    test_gdf = gdf[gdf["split"] == "test_20pct"]
+    assert len(train_gdf) + len(test_gdf) == len(gdf)
+
+    # Spatial block leakage check across train folds
+    block_folds = train_gdf.groupby("spatial_block")["fold_id"].nunique()
     leaked_blocks = block_folds[block_folds > 1]
-    assert leaked_blocks.empty, f"Spatial block leakage across folds: {leaked_blocks}"
+    assert leaked_blocks.empty, f"Spatial block leakage across train folds: {leaked_blocks}"
+
+    # Verify every crop class appears in BOTH train_80pct and test_20pct
+    all_crops = set(gdf["crop_label"].unique())
+    assert set(train_gdf["crop_label"].unique()) == all_crops, "Missing crop in train_80pct!"
+    assert set(test_gdf["crop_label"].unique()) == all_crops, "Missing crop in test_20pct!"
 
     counts = gdf["crop_label"].value_counts()
     small = counts[counts < MIN_CLASS_SAMPLES]
     assert small.empty, f"Found crop_label with <{MIN_CLASS_SAMPLES} samples: {small.to_dict()}"
 
-    assert set(gdf["fold_id"].unique()) == set(range(N_FOLDS))
+    assert set(train_gdf["fold_id"].unique()) == set(range(N_FOLDS))
+    assert set(test_gdf["fold_id"].unique()) == {-1}
     assert set(gdf["is_sugarcane"].unique()) <= {0, 1}
     assert gdf.crs.to_epsg() == 4326
 
@@ -469,7 +620,8 @@ def build_summary_table(gdf: gpd.GeoDataFrame) -> pd.DataFrame:
             "binary_balance",
             gdf["is_sugarcane"].map({1: "Sugarcane (1)", 0: "Non-Sugarcane (0)"}),
         ),
-        ("fold_id", gdf["fold_id"].map(lambda f: f"Fold {f}")),
+        ("split", gdf["split"]),
+        ("fold_id", gdf["fold_id"].map(lambda f: "Test_20pct (-1)" if f == -1 else f"Fold {f}")),
     ]
 
     rows: list[dict[str, object]] = []
@@ -509,6 +661,44 @@ def build_summary_table(gdf: gpd.GeoDataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def build_v2_split_summary(gdf: gpd.GeoDataFrame) -> pd.DataFrame:
+    """Build exact per-crop 80% Train vs. 20% Locked Holdout split summary table."""
+    rows: list[dict[str, object]] = []
+    crop_order = gdf["crop_label"].value_counts().index.tolist()
+    for crop in crop_order:
+        sub = gdf[gdf["crop_label"] == crop]
+        tot = len(sub)
+        tr = int((sub["split"] == "train_80pct").sum())
+        te = int((sub["split"] == "test_20pct").sum())
+        row = {
+            "crop_label": crop,
+            "total_count": tot,
+            "train_80pct": tr,
+            "test_20pct": te,
+            "train_pct": round(100.0 * tr / tot, 2) if tot else 0.0,
+            "test_pct": round(100.0 * te / tot, 2) if tot else 0.0,
+        }
+        for fid in range(N_FOLDS):
+            row[f"fold_{fid}"] = int((sub["fold_id"] == fid).sum())
+        rows.append(row)
+
+    tot_all = len(gdf)
+    tr_all = int((gdf["split"] == "train_80pct").sum())
+    te_all = int((gdf["split"] == "test_20pct").sum())
+    total_row: dict[str, object] = {
+        "crop_label": "TOTAL",
+        "total_count": tot_all,
+        "train_80pct": tr_all,
+        "test_20pct": te_all,
+        "train_pct": round(100.0 * tr_all / tot_all, 2) if tot_all else 0.0,
+        "test_pct": round(100.0 * te_all / tot_all, 2) if tot_all else 0.0,
+    }
+    for fid in range(N_FOLDS):
+        total_row[f"fold_{fid}"] = int((gdf["fold_id"] == fid).sum())
+    rows.append(total_row)
+    return pd.DataFrame(rows)
+
+
 def main() -> None:
     PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
     METRICS_DIR.mkdir(parents=True, exist_ok=True)
@@ -522,7 +712,7 @@ def main() -> None:
 
     harmonized_gdf = group_rare_classes_and_target(dedup_gdf, min_samples=MIN_CLASS_SAMPLES)
     harmonized_gdf = assign_spatial_cv_folds(harmonized_gdf)
-    harmonized_gdf.insert(0, "sample_id", np.arange(1, len(harmonized_gdf) + 1, dtype=int))
+    harmonized_gdf = preserve_v1_sample_ids(harmonized_gdf)
 
     # Drop temporary UTM helper columns before final export
     export_cols = [
@@ -541,31 +731,47 @@ def main() -> None:
         "lon",
         "area_m2",
         "spatial_block",
+        "split",
         "fold_id",
         "geometry",
     ]
     verify_outputs(harmonized_gdf)
     out_gdf = harmonized_gdf[export_cols].copy()
 
-    gpkg_path = PROCESSED_DIR / "master_gt.gpkg"
+    gpkg_path = PROCESSED_DIR / "master_gt_v2.gpkg"
     out_gdf.to_file(gpkg_path, layer="ground_truth", driver="GPKG")
     print(f"Saved GeoPackage: {gpkg_path} ({len(out_gdf)} rows, CRS={out_gdf.crs.to_string()})")
 
+    train_path = PROCESSED_DIR / "train_gt_80pct.gpkg"
+    test_path = PROCESSED_DIR / "test_gt_20pct.gpkg"
+    out_gdf[out_gdf["split"] == "train_80pct"].to_file(train_path, layer="ground_truth", driver="GPKG")
+    out_gdf[out_gdf["split"] == "test_20pct"].to_file(test_path, layer="ground_truth", driver="GPKG")
+    print(f"Saved 80/20 splits: {train_path} ({(out_gdf['split']=='train_80pct').sum()}), {test_path} ({(out_gdf['split']=='test_20pct').sum()})")
+
+    split_summary_df = build_v2_split_summary(out_gdf)
+    split_summary_path = METRICS_DIR / "gt_v2_split_summary.csv"
+    split_summary_df.to_csv(split_summary_path, index=False)
+    print(f"Saved 80/20 split summary CSV: {split_summary_path}")
+
     summary_df = build_summary_table(out_gdf)
-    summary_path = METRICS_DIR / "gt_summary.csv"
+    summary_path = METRICS_DIR / "gt_summary_v2.csv"
     summary_df.to_csv(summary_path, index=False)
     print(f"Saved summary CSV: {summary_path}\n")
 
-    for stype in ["overall", "crop_label", "district", "source_folder", "binary_balance", "fold_id"]:
+    print("=== GT V2 80% TRAIN / 20% LOCKED HOLDOUT SPLIT SUMMARY ===")
+    print(split_summary_df.to_string(index=False))
+    print()
+
+    for stype in ["district", "source_folder", "binary_balance"]:
         sub = summary_df[summary_df["summary_type"] == stype]
         print(f"=== {stype.upper()} ===")
         print(sub.drop(columns=["summary_type"]).to_string(index=False))
         print()
 
-    mandya_df = out_gdf[out_gdf["district"] == "Mandya"]
-    print("=== MANDYA SUBSET CHECK ===")
-    print(f"Mandya total: {len(mandya_df)}, Sugarcane: {int(mandya_df['is_sugarcane'].sum())}, Non-Sugarcane: {int((1 - mandya_df['is_sugarcane']).sum())}")
-    print(mandya_df.groupby(["crop_label", "source_folder"]).size().unstack(fill_value=0))
+    train_blocks = set(out_gdf.loc[out_gdf["split"] == "train_80pct", "spatial_block"])
+    test_blocks = set(out_gdf.loc[out_gdf["split"] == "test_20pct", "spatial_block"])
+    overlap_blocks = train_blocks & test_blocks
+    print(f"Spatial block overlap between train_80pct and test_20pct: {len(overlap_blocks)} blocks")
 
 
 if __name__ == "__main__":

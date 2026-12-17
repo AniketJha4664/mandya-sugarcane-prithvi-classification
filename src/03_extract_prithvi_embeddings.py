@@ -177,6 +177,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-path", type=Path, default=EMBEDDINGS_PATH)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--limit", type=int, default=None, help="Optional subset size for testing.")
+    parser.add_argument(
+        "--existing-embeddings",
+        type=Path,
+        default=None,
+        help="Optional existing parquet (e.g. prithvi_embeddings.parquet) to reuse matching sample_ids.",
+    )
     return parser.parse_args()
 
 
@@ -207,28 +213,47 @@ def main() -> None:
     assert chips.ndim == 5 and chips.shape[1:] == (6, 6, 32, 32), f"Bad chip shape: {chips.shape}"
     print(f"Loaded chips: {chips.shape} {chips.dtype}", flush=True)
 
-    model = load_prithvi_backbone(device)
-    print(
-        f"Loaded {BACKBONE_NAME} (num_frames={NUM_FRAMES}, img_size={TARGET_IMG_SIZE}, "
-        f"patch_size={PATCH_SIZE}, embed_dim={EMBED_DIM})",
-        flush=True,
-    )
+    emb_cols = [f"prithvi_{i:04d}" for i in range(EMBED_DIM)]
+    embeddings = np.empty((len(sample_id), EMBED_DIM), dtype=np.float32)
+    reused_mask = np.zeros(len(sample_id), dtype=bool)
 
-    embeddings = extract_embeddings(
-        chips=chips,
-        temporal_coords=temporal_coords,
-        location_coords=location_coords,
-        model=model,
-        device=device,
-        initial_batch_size=args.batch_size,
-    )
+    if args.existing_embeddings is not None and args.existing_embeddings.exists() and args.limit is None:
+        exist_df = pd.read_parquet(args.existing_embeddings)
+        exist_df = exist_df.set_index("sample_id")
+        common_sids = set(exist_df.index.astype(np.int64).tolist()) & set(sample_id.astype(np.int64).tolist())
+        if common_sids:
+            reused_mask = np.isin(sample_id, list(common_sids))
+            reused_sids = sample_id[reused_mask]
+            embeddings[reused_mask] = exist_df.loc[reused_sids, emb_cols].to_numpy(dtype=np.float32)
+            print(
+                f"Incremental mode: reused {int(reused_mask.sum())} embeddings from {args.existing_embeddings.name}; "
+                f"computing {int((~reused_mask).sum())} new chips.",
+                flush=True,
+            )
+
+    new_mask = ~reused_mask
+    if new_mask.any():
+        model = load_prithvi_backbone(device)
+        print(
+            f"Loaded {BACKBONE_NAME} (num_frames={NUM_FRAMES}, img_size={TARGET_IMG_SIZE}, "
+            f"patch_size={PATCH_SIZE}, embed_dim={EMBED_DIM})",
+            flush=True,
+        )
+
+        new_embeddings = extract_embeddings(
+            chips=chips[new_mask],
+            temporal_coords=temporal_coords[new_mask],
+            location_coords=location_coords[new_mask],
+            model=model,
+            device=device,
+            initial_batch_size=args.batch_size,
+        )
+        embeddings[new_mask] = new_embeddings
 
     nan_cnt = int(np.isnan(embeddings).sum())
     inf_cnt = int(np.isinf(embeddings).sum())
     assert embeddings.shape == (len(sample_id), EMBED_DIM), f"Bad emb shape: {embeddings.shape}"
     assert nan_cnt == 0 and inf_cnt == 0, f"Found NaNs={nan_cnt}, Infs={inf_cnt}"
-
-    emb_cols = [f"prithvi_{i:04d}" for i in range(EMBED_DIM)]
     df_meta = pd.DataFrame(
         {
             "sample_id": sample_id.astype(np.int64),

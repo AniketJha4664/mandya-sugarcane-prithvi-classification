@@ -100,6 +100,12 @@ CROP_PALETTE = {
     "Mixed": "#A6D854",
     "Fallow": "#9CA3AF",
     "Others": "#6B7280",
+    "Bajra": "#FB8072",
+    "Bengalgram": "#FDB462",
+    "Chilli": "#E41A1C",
+    "Cowpea": "#B3DE69",
+    "Sunflower": "#EAB308",
+    "Wheat": "#D97706",
 }
 
 
@@ -250,24 +256,47 @@ def _extract_gt_quarterly_features(ts_df: pd.DataFrame, band_names: list[str]) -
 
 def train_fast_aligned_s1s2_models(
     ts_df: pd.DataFrame, band_names: list[str]
-) -> tuple[lgb.LGBMClassifier, lgb.LGBMClassifier, LabelEncoder, dict[str, float]]:
-    """Verify 5-fold CV accuracy and fit Binary + 18-class LightGBM on aligned S1+S2 features."""
+) -> tuple[Any, Any, LabelEncoder, dict[str, float]]:
+    """Train 80%-strict Binary + 24-class LightGBM+XGBoost ensemble on aligned S1+S2 features and eval on locked 20% GT."""
+    import json
+    import xgboost as xgb
+    from sklearn.utils.class_weight import compute_sample_weight
+
     t0 = time.perf_counter()
     X, feat_names = _extract_gt_quarterly_features(ts_df, band_names)
     y_bin = ts_df["is_sugarcane"].to_numpy(dtype=np.int64)
+
+    bundle_meta_path = PROJECT_ROOT / "outputs" / "models" / "live_bundle" / "label_encoder.json"
     le = LabelEncoder()
-    y_mc = le.fit_transform(ts_df["crop_label"].to_numpy())
-    folds = ts_df["fold_id"].to_numpy(dtype=np.int64)
+    if bundle_meta_path.exists():
+        bmeta = json.loads(bundle_meta_path.read_text(encoding="utf-8"))
+        le.classes_ = np.array(bmeta["classes"])
+        y_mc = le.transform(ts_df["crop_label"].to_numpy())
+        w_xgb_bin = float(bmeta.get("prithvi_ens_w_xgb_binary", 0.5))
+        w_xgb_mc = float(bmeta.get("prithvi_ens_w_xgb_multiclass", 0.5))
+        bin_thresh = float(bmeta.get("s1s2_bin_threshold", 0.5))
+    else:
+        y_mc = le.fit_transform(ts_df["crop_label"].to_numpy())
+        w_xgb_bin = 0.5
+        w_xgb_mc = 0.5
+        bin_thresh = 0.5
+
+    if "split" in ts_df.columns:
+        tr_mask = (ts_df["split"] == "train_80pct").to_numpy()
+        te_mask = (ts_df["split"] == "test_20pct").to_numpy()
+    else:
+        folds = ts_df["fold_id"].to_numpy(dtype=np.int64)
+        tr_mask = folds != 0
+        te_mask = folds == 0
+
     mandya_mask = (ts_df["district"] == "Mandya").to_numpy()
     n_classes = len(le.classes_)
 
-    oof_bin_prob = np.zeros(len(ts_df), dtype=np.float32)
-    oof_mc_pred = np.zeros(len(ts_df), dtype=np.int64)
-
-    base_params = {
-        "n_estimators": 220,
-        "num_leaves": 31,
-        "learning_rate": 0.05,
+    lgb_params = {
+        "n_estimators": 280,
+        "num_leaves": 36,
+        "max_depth": 8,
+        "learning_rate": 0.045,
         "subsample": 0.8,
         "subsample_freq": 1,
         "colsample_bytree": 0.75,
@@ -277,41 +306,79 @@ def train_fast_aligned_s1s2_models(
         "random_state": RANDOM_STATE,
         "verbose": -1,
     }
-
-    for f in range(5):
-        tr = folds != f
-        te = folds == f
-        clf_b = lgb.LGBMClassifier(objective="binary", **base_params)
-        clf_b.fit(X[tr], y_bin[tr])
-        oof_bin_prob[te] = clf_b.predict_proba(X[te])[:, 1]
-
-        clf_m = lgb.LGBMClassifier(objective="multiclass", num_class=n_classes, **base_params)
-        clf_m.fit(X[tr], y_mc[tr])
-        oof_mc_pred[te] = np.argmax(clf_m.predict_proba(X[te]), axis=1)
-
-    oof_bin_pred = (oof_bin_prob >= 0.5).astype(int)
-    cv_stats = {
-        "n_features": len(feat_names),
-        "bin_oa": float(accuracy_score(y_bin, oof_bin_pred)),
-        "bin_f1": float(f1_score(y_bin, oof_bin_pred, zero_division=0)),
-        "bin_roc_auc": float(roc_auc_score(y_bin, oof_bin_prob)),
-        "bin_pr_auc": float(average_precision_score(y_bin, oof_bin_prob)),
-        "mandya_bin_f1": float(f1_score(y_bin[mandya_mask], oof_bin_pred[mandya_mask], zero_division=0)),
-        "mandya_bin_roc_auc": float(roc_auc_score(y_bin[mandya_mask], oof_bin_prob[mandya_mask])),
-        "mc_oa": float(accuracy_score(y_mc, oof_mc_pred)),
-        "mc_macro_f1": float(f1_score(y_mc, oof_mc_pred, average="macro", zero_division=0)),
-        "mandya_mc_oa": float(accuracy_score(y_mc[mandya_mask], oof_mc_pred[mandya_mask])),
+    spw = float((y_bin[tr_mask] == 0).sum() / max(1, (y_bin[tr_mask] == 1).sum()))
+    xgb_bin_params = {
+        "n_estimators": 280,
+        "max_depth": 6,
+        "learning_rate": 0.045,
+        "subsample": 0.8,
+        "colsample_bytree": 0.75,
+        "scale_pos_weight": spw,
+        "objective": "binary:logistic",
+        "tree_method": "hist",
+        "n_jobs": -1,
+        "random_state": RANDOM_STATE,
+    }
+    xgb_mc_params = {
+        "n_estimators": 280,
+        "max_depth": 5,
+        "learning_rate": 0.05,
+        "subsample": 0.8,
+        "colsample_bytree": 0.75,
+        "objective": "multi:softprob",
+        "num_class": n_classes,
+        "tree_method": "hist",
+        "n_jobs": -1,
+        "random_state": RANDOM_STATE,
     }
 
-    full_bin = lgb.LGBMClassifier(objective="binary", **base_params).fit(X, y_bin)
-    full_mc = lgb.LGBMClassifier(objective="multiclass", num_class=n_classes, **base_params).fit(X, y_mc)
+    lgb_b = lgb.LGBMClassifier(objective="binary", **lgb_params).fit(X[tr_mask], y_bin[tr_mask])
+    xgb_b = xgb.XGBClassifier(**xgb_bin_params).fit(X[tr_mask], y_bin[tr_mask])
+    sw_mc = compute_sample_weight("balanced", y_mc[tr_mask])
+    lgb_m = lgb.LGBMClassifier(objective="multiclass", num_class=n_classes, **lgb_params).fit(X[tr_mask], y_mc[tr_mask])
+    xgb_m = xgb.XGBClassifier(**xgb_mc_params).fit(X[tr_mask], y_mc[tr_mask], sample_weight=sw_mc)
+
+    class _SoftVoteWrapper:
+        def __init__(self, m_xgb: Any, m_lgb: Any, w_xgb: float, is_binary: bool) -> None:
+            self.m_xgb = m_xgb
+            self.m_lgb = m_lgb
+            self.w_xgb = w_xgb
+            self.is_binary = is_binary
+
+        def predict_proba(self, X_in: np.ndarray) -> np.ndarray:
+            px = self.m_xgb.predict_proba(X_in)
+            pl = self.m_lgb.predict_proba(X_in)
+            return self.w_xgb * px + (1.0 - self.w_xgb) * pl
+
+    ens_bin = _SoftVoteWrapper(xgb_b, lgb_b, w_xgb_bin, True)
+    ens_mc = _SoftVoteWrapper(xgb_m, lgb_m, w_xgb_mc, False)
+
+    te_bin_prob = ens_bin.predict_proba(X[te_mask])[:, 1]
+    te_bin_pred = (te_bin_prob >= bin_thresh).astype(int)
+    te_mc_pred = np.argmax(ens_mc.predict_proba(X[te_mask]), axis=1)
+    m_te = te_mask & mandya_mask
+
+    cv_stats = {
+        "n_features": len(feat_names),
+        "n_classes": n_classes,
+        "bin_thresh": bin_thresh,
+        "bin_oa": float(accuracy_score(y_bin[te_mask], te_bin_pred)),
+        "bin_f1": float(f1_score(y_bin[te_mask], te_bin_pred, zero_division=0)),
+        "bin_roc_auc": float(roc_auc_score(y_bin[te_mask], te_bin_prob)),
+        "bin_pr_auc": float(average_precision_score(y_bin[te_mask], te_bin_prob)),
+        "mandya_bin_f1": float(f1_score(y_bin[m_te], te_bin_pred[mandya_mask[te_mask]], zero_division=0)),
+        "mandya_bin_roc_auc": float(roc_auc_score(y_bin[m_te], te_bin_prob[mandya_mask[te_mask]])),
+        "mc_oa": float(accuracy_score(y_mc[te_mask], te_mc_pred)),
+        "mc_macro_f1": float(f1_score(y_mc[te_mask], te_mc_pred, average="macro", zero_division=0)),
+        "mandya_mc_oa": float(accuracy_score(y_mc[m_te], te_mc_pred[mandya_mask[te_mask]])),
+    }
     print(
-        f"Aligned S1+S2 LightGBM ({time.perf_counter() - t0:.1f}s) | "
-        f"Bin ROC-AUC={cv_stats['bin_roc_auc']:.3f}, Mandya F1={cv_stats['mandya_bin_f1']:.3f} | "
+        f"80%-Trained S1+S2 LGB+XGB ({time.perf_counter() - t0:.1f}s) | "
+        f"Locked 20% ROC-AUC={cv_stats['bin_roc_auc']:.3f}, Mandya F1={cv_stats['mandya_bin_f1']:.3f} | "
         f"MC OA={cv_stats['mc_oa']:.3f}, Mandya OA={cv_stats['mandya_mc_oa']:.3f}",
         flush=True,
     )
-    return full_bin, full_mc, le, cv_stats
+    return ens_bin, ens_mc, le, cv_stats
 
 
 def _majority_filter_3x3(arr_u8: np.ndarray, valid_mask: np.ndarray) -> np.ndarray:
@@ -583,9 +650,9 @@ def render_binary_map(
 
     # Accuracy inset
     inset_txt = (
-        f"Model: S1+S2 LightGBM (250 m)\n"
-        f"5-Fold CV ROC-AUC: {cv_stats['bin_roc_auc']:.3f}\n"
-        f"5-Fold CV PR-AUC:  {cv_stats['bin_pr_auc']:.3f}\n"
+        f"Model: 80%-Train LGB+XGB (250 m)\n"
+        f"20% GT ROC-AUC: {cv_stats['bin_roc_auc']:.3f}\n"
+        f"20% GT PR-AUC:  {cv_stats['bin_pr_auc']:.3f}\n"
         f"Mandya Sugarcane F1: {cv_stats['mandya_bin_f1']:.3f}\n"
         f"Mandya ROC-AUC: {cv_stats['mandya_bin_roc_auc']:.3f}"
     )
@@ -661,11 +728,12 @@ def render_multicrop_map(
         title_fontsize=9.5,
     )
 
+    n_cls = int(cv_stats.get("n_classes", 24))
     inset_txt = (
-        f"Model: S1+S2 LightGBM (18-Class)\n"
-        f"All-District CV OA: {cv_stats['mc_oa']:.3f}\n"
-        f"All-District Macro-F1: {cv_stats['mc_macro_f1']:.3f}\n"
-        f"Mandya CV OA: {cv_stats['mandya_mc_oa']:.3f}\n"
+        f"Model: 80%-Train LGB+XGB ({n_cls}-Class)\n"
+        f"Locked 20% GT OA: {cv_stats['mc_oa']:.3f}\n"
+        f"Locked 20% Macro-F1: {cv_stats['mc_macro_f1']:.3f}\n"
+        f"Mandya Holdout OA: {cv_stats['mandya_mc_oa']:.3f}\n"
         f"Post-proc: 3×3 Majority Filter"
     )
     ax.text(
@@ -715,15 +783,18 @@ def main() -> None:
     valid_mask = dist_mask & ag_mask
     print(f"Valid agricultural pixels in Mandya: {int(valid_mask.sum())} ({int(valid_mask.sum()) * PIXEL_AREA_HA:,.0f} ha)", flush=True)
 
-    # 4. Train aligned S1+S2 LightGBM models on all 7,083 GT polygons
-    ts_df = pd.read_parquet(PROCESSED_DIR / "gt_timeseries.parquet").sort_values("sample_id").reset_index(drop=True)
+    # 4. Train 80%-strict S1+S2 LGB+XGB ensemble on v2 GT (12,983 train / 3,245 test_20pct)
+    v2_ts_path = PROCESSED_DIR / "gt_timeseries_v2.parquet"
+    ts_path = v2_ts_path if v2_ts_path.exists() else PROCESSED_DIR / "gt_timeseries.parquet"
+    ts_df = pd.read_parquet(ts_path).sort_values("sample_id").reset_index(drop=True)
     clf_bin, clf_mc, le, cv_stats = train_fast_aligned_s1s2_models(ts_df, band_names)
 
     # 5. Vectorized inference over valid agricultural pixels + 3x3 majority filter
     valid_q = cube[valid_mask]  # (N_px, 20)
     X_px, _ = _expand_quarterly_to_45_features(valid_q, band_names)
 
-    pred_bin_px = (clf_bin.predict_proba(X_px)[:, 1] >= 0.5).astype(np.uint8)
+    bin_thresh = float(cv_stats.get("bin_thresh", 0.5))
+    pred_bin_px = (clf_bin.predict_proba(X_px)[:, 1] >= bin_thresh).astype(np.uint8)
     pred_mc_px = np.argmax(clf_mc.predict_proba(X_px), axis=1).astype(np.uint8)
 
     bin_raw = np.full(shape, NODATA_U8, dtype=np.uint8)

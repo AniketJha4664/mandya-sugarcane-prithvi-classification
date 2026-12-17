@@ -339,6 +339,24 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional explicit output parquet path.",
     )
+    parser.add_argument(
+        "--master-gt",
+        type=Path,
+        default=None,
+        help="Optional explicit master GT GeoPackage path (e.g. data/processed/master_gt_v2.gpkg).",
+    )
+    parser.add_argument(
+        "--existing-ts",
+        type=Path,
+        default=None,
+        help="Optional existing smoothed parquet (e.g. data/processed/gt_timeseries.parquet) for incremental extraction.",
+    )
+    parser.add_argument(
+        "--ckpt-dir",
+        type=Path,
+        default=None,
+        help="Optional explicit checkpoint directory.",
+    )
     return parser.parse_args()
 
 
@@ -347,13 +365,44 @@ def main() -> None:
     project_id = init_gee()
     print(f"Initialized GEE High-Volume Endpoint (project={project_id})", flush=True)
 
-    gdf = load_master_gt(dry_run=args.dry_run)
+    if args.master_gt is not None:
+        gdf = gpd.read_file(args.master_gt, layer="ground_truth")
+    else:
+        gdf = load_master_gt(dry_run=args.dry_run)
+
+    existing_smooth_df: pd.DataFrame | None = None
+    extract_gdf = gdf
+    if args.existing_ts is not None and args.existing_ts.exists() and not args.dry_run:
+        existing_df = pd.read_parquet(args.existing_ts)
+        reused_ids = set(existing_df["sample_id"].astype(int).tolist()) & set(
+            gdf["sample_id"].astype(int).tolist()
+        )
+        extract_gdf = gdf[~gdf["sample_id"].isin(reused_ids)].copy()
+        # Retain sample_id + all extracted feature columns (refresh metadata from master GT below)
+        feature_cols_exist = [
+            c
+            for c in existing_df.columns
+            if c == "sample_id"
+            or any(c.startswith(f"{idx}_") for idx in ALL_INDICES)
+        ]
+        existing_smooth_df = existing_df.loc[
+            existing_df["sample_id"].isin(reused_ids), feature_cols_exist
+        ].copy()
+        print(
+            f"Incremental mode: reusing {len(existing_smooth_df)} rows from {args.existing_ts.name}; "
+            f"extracting {len(extract_gdf)} new polygons.",
+            flush=True,
+        )
+
     # Sort numerically by UTM block (bx, by) so batches & sub-chunks are spatially compact
-    block_xy = gdf["spatial_block"].str.split("_", expand=True).astype(int)
-    gdf = gdf.assign(_bx=block_xy[0], _by=block_xy[1]).sort_values(
-        ["district", "_bx", "_by", "sample_id"]
-    ).drop(columns=["_bx", "_by"]).reset_index(drop=True)
-    print(f"Loaded {len(gdf)} polygons (dry_run={args.dry_run})", flush=True)
+    block_xy = extract_gdf["spatial_block"].str.split("_", expand=True).astype(int)
+    extract_gdf = (
+        extract_gdf.assign(_bx=block_xy[0], _by=block_xy[1])
+        .sort_values(["district", "_bx", "_by", "sample_id"])
+        .drop(columns=["_bx", "_by"])
+        .reset_index(drop=True)
+    )
+    print(f"Loaded {len(gdf)} total polygons | pending GEE extraction={len(extract_gdf)} (dry_run={args.dry_run})", flush=True)
 
     windows = build_time_windows()
 
@@ -364,14 +413,17 @@ def main() -> None:
     else:
         out_path = PROCESSED_DIR / "gt_timeseries.parquet"
 
-    ckpt_dir = PROCESSED_DIR / (
-        "_ckpt_s1_s2_dryrun" if args.dry_run else "_ckpt_s1_s2"
-    )
+    if args.ckpt_dir is not None:
+        ckpt_dir = args.ckpt_dir
+    else:
+        ckpt_dir = PROCESSED_DIR / (
+            "_ckpt_s1_s2_dryrun" if args.dry_run else "_ckpt_s1_s2"
+        )
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     batches = [
-        gdf.iloc[start : start + args.batch_size].copy()
-        for start in range(0, len(gdf), args.batch_size)
+        extract_gdf.iloc[start : start + args.batch_size].copy()
+        for start in range(0, len(extract_gdf), args.batch_size)
     ]
 
     completed_frames: list[pd.DataFrame] = []
@@ -458,14 +510,23 @@ def main() -> None:
                     )
             pbar.close()
 
-    raw_ts_df = pd.concat(completed_frames, ignore_index=True)
+    if completed_frames:
+        raw_ts_df = pd.concat(completed_frames, ignore_index=True)
 
-    for idx_name in ALL_INDICES:
-        cols = [f"{idx_name}_t{t:02d}" for t in range(N_STEPS)]
-        na_pct = 100.0 * raw_ts_df[cols].isna().mean().mean()
-        print(f"  Raw GEE missingness [{idx_name}]: {na_pct:.2f}% across {N_STEPS} windows", flush=True)
+        for idx_name in ALL_INDICES:
+            cols = [f"{idx_name}_t{t:02d}" for t in range(N_STEPS)]
+            na_pct = 100.0 * raw_ts_df[cols].isna().mean().mean()
+            print(f"  Raw GEE missingness [{idx_name}]: {na_pct:.2f}% across {N_STEPS} windows", flush=True)
 
-    smooth_df = interpolate_and_smooth(raw_ts_df, windows)
+        new_smooth_df = interpolate_and_smooth(raw_ts_df, windows)
+        if existing_smooth_df is not None:
+            smooth_df = pd.concat([existing_smooth_df, new_smooth_df], ignore_index=True)
+        else:
+            smooth_df = new_smooth_df
+    elif existing_smooth_df is not None:
+        smooth_df = existing_smooth_df
+    else:
+        raise RuntimeError("No extracted or existing time-series rows available.")
 
     meta_cols = [
         "sample_id",
@@ -484,6 +545,8 @@ def main() -> None:
         "spatial_block",
         "fold_id",
     ]
+    if "split" in gdf.columns:
+        meta_cols.insert(meta_cols.index("fold_id"), "split")
     meta_df = pd.DataFrame(gdf[meta_cols])
     final_df = (
         meta_df.merge(smooth_df, on="sample_id", how="inner")

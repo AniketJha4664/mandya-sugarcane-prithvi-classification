@@ -6,7 +6,7 @@ This file records mandatory rules, data conventions, and project standards. All 
 
 1. **Crop Label Harmonization (Never Train on Raw `CCode`)**
    - Never train on raw `CCode` integers—integer crop codes conflict across districts and datasets.
-   - Always harmonize crop classes using normalized crop names extracted from `Crop_Name`, `cropName`, or `Name` columns before encoding target labels.
+   - Always harmonize crop classes using normalized crop names extracted from `Crop_Name1`, `Crop_Name`, `Crop_name`, `CropName`, `cropName`, or `Name` columns (ignoring raw `CCode`) before encoding target labels.
 
 2. **Mandya Sugarcane Ground Truth Sourcing**
    - `data/raw/GT_Summer 2026/Mandya_GT26.shp` has **0 Sugarcane rows** (it contains only Paddy, Ragi, Maize, and Jowar).
@@ -48,6 +48,12 @@ mandya_crop_classification/
 - `data/raw/FInal_GT/`: District ground truth (`BelagaviSoyaGT.shp`, `BidarSoyaGT.shp`, `DharwadSoyaGt2.shp`, `HaveriSoyaGT.shp`, `KalaburagiSoyaGT.shp`)
 - `data/raw/Grount Truth/`: 2025 ground truth (`Kharif_2025/Mandya.shp`, `Kharif_2025/Mysuru.shp`, `Summer/Mandya.shp`, `Summer/Mysuru.shp`)
 - `data/raw/Mandya_Hobli_sugracane.shp`: Mandya hobli sugarcane ground truth shapefile
+- `data/raw/Final_Comepting _Sugarcane Crop/`: Kharif, Rabi, and Summer 2025 competing & sugarcane crop ground truth across Bagalkote & Mandya (`Bagalkote_kharif/Bagalkote_Kharif_2025_gt.shp`, `Bagalkote_Rabi/Bagalkote_Rabi_2025.shp`, `Bagalkote_summer/Bagalkote_summer_2025_gt.shp`, `Mandya_Kharif/Mandya_Kharif_2025.shp`, `Mandya_Rabi/Mandya_Rabi_2025_gt.shp`, `Mandya_Summer/Mandya_Summer_2025.shp`)
+
+### Harmonized Ground Truth & Splits (`data/processed/`)
+- `data/processed/master_gt_v2.gpkg`: Deduplicated multi-source ground truth with preserved v1 `sample_id`s, strict 80/20 split (`split` = `train_80pct` / `test_20pct`), and 5-fold `StratifiedGroupKFold` (`fold_id` 0..4 inside `train_80pct`, `-1` inside `test_20pct`)
+- `data/processed/train_gt_80pct.gpkg` & `data/processed/test_gt_20pct.gpkg`: Locked 80% training and 20% holdout ground truth splits
+- `data/processed/gt_timeseries_v2.parquet`, `data/processed/prithvi_chips_v2.npz`, `data/processed/prithvi_embeddings_v2.parquet`: Incrementally extracted v2 S1+S2 features, Prithvi 6-band chips, and Prithvi-EO-2.0-600M embeddings
 
 ### Ancillary Spatial & Tabular Datasets
 - `data/raw/District Boundary/`: District boundary shapefile (`District.shp`)

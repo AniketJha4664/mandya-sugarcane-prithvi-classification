@@ -1,0 +1,52 @@
+summary_type,category,total_count,sugarcane_count,non_sugarcane_count,sugarcane_pct,share_pct
+overall,All Samples,16228,4732,11496,29.16,100.0
+crop_label,Sugarcane,4732,4732,0,100.0,29.16
+crop_label,Paddy,2178,0,2178,0.0,13.42
+crop_label,Maize,1696,0,1696,0.0,10.45
+crop_label,Cotton,1136,0,1136,0.0,7.0
+crop_label,Soyabean,951,0,951,0.0,5.86
+crop_label,Ragi,786,0,786,0.0,4.84
+crop_label,Groundnut,731,0,731,0.0,4.5
+crop_label,Sorghum,459,0,459,0.0,2.83
+crop_label,Bengalgram,387,0,387,0.0,2.38
+crop_label,Greengram,357,0,357,0.0,2.2
+crop_label,Sunflower,300,0,300,0.0,1.85
+crop_label,Chilli,296,0,296,0.0,1.82
+crop_label,Coconut,296,0,296,0.0,1.82
+crop_label,Bajra,290,0,290,0.0,1.79
+crop_label,Cowpea,270,0,270,0.0,1.66
+crop_label,Tur,260,0,260,0.0,1.6
+crop_label,Urad,232,0,232,0.0,1.43
+crop_label,Ginger,200,0,200,0.0,1.23
+crop_label,Tobacco,166,0,166,0.0,1.02
+crop_label,Others,165,0,165,0.0,1.02
+crop_label,Wheat,109,0,109,0.0,0.67
+crop_label,Fallow,94,0,94,0.0,0.58
+crop_label,Arecanut,70,0,70,0.0,0.43
+crop_label,Mixed,67,0,67,0.0,0.41
+district,Bagalkote,6132,3067,3065,50.02,37.79
+district,Mandya,3971,1021,2950,25.71,24.47
+district,Mysuru,1201,94,1107,7.83,7.4
+district,Belagavi,928,186,742,20.04,5.72
+district,Haveri,834,76,758,9.11,5.14
+district,Dharwad,738,0,738,0.0,4.55
+district,Yadgir,674,20,654,2.97,4.15
+district,Bidar,619,78,541,12.6,3.81
+district,Kalaburagi,545,72,473,13.21,3.36
+district,Shivamogga,374,60,314,16.04,2.3
+district,Davanagere,212,58,154,27.36,1.31
+source_folder,Final_Comepting _Sugarcane Crop,9145,3870,5275,42.32,56.35
+source_folder,FInal_GT,3247,363,2884,11.18,20.01
+source_folder,GT_Summer 2026,2326,200,2126,8.6,14.33
+source_folder,Grount Truth,1334,194,1140,14.54,8.22
+source_folder,Mandya_Hobli_sugracane.shp,176,105,71,59.66,1.08
+binary_balance,Non-Sugarcane (0),11496,0,11496,0.0,70.84
+binary_balance,Sugarcane (1),4732,4732,0,100.0,29.16
+split,test_20pct,3245,947,2298,29.18,20.0
+split,train_80pct,12983,3785,9198,29.15,80.0
+fold_id,Fold 0,2597,757,1840,29.15,16.0
+fold_id,Fold 1,2596,757,1839,29.16,16.0
+fold_id,Fold 2,2596,757,1839,29.16,16.0
+fold_id,Fold 3,2597,757,1840,29.15,16.0
+fold_id,Fold 4,2597,757,1840,29.15,16.0
+fold_id,Test_20pct (-1),3245,947,2298,29.18,20.0

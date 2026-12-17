@@ -18,6 +18,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import ee
+import geopandas as gpd
 import numpy as np
 from pyproj import Transformer
 from tqdm import tqdm
@@ -219,6 +220,24 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Keep per-chip .npy cache directory after packing .npz.",
     )
+    parser.add_argument(
+        "--master-gt",
+        type=Path,
+        default=None,
+        help="Optional explicit master GT GeoPackage path.",
+    )
+    parser.add_argument(
+        "--existing-chips",
+        type=Path,
+        default=None,
+        help="Optional existing .npz (e.g. prithvi_chips.npz) to reuse matching sample_ids.",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Optional explicit cache directory for per-chip .npy files.",
+    )
     return parser.parse_args()
 
 
@@ -227,7 +246,10 @@ def main() -> None:
     project_id = init_gee()
     print(f"Initialized GEE High-Volume Endpoint (project={project_id})")
 
-    gdf = load_master_gt(dry_run=args.dry_run)
+    if args.master_gt is not None:
+        gdf = gpd.read_file(args.master_gt, layer="ground_truth")
+    else:
+        gdf = load_master_gt(dry_run=args.dry_run)
     gdf = gdf.sort_values("sample_id").reset_index(drop=True)
     n_samples = len(gdf)
     print(f"Loaded {n_samples} polygons (dry_run={args.dry_run}, scale={args.scale}m)")
@@ -248,9 +270,12 @@ def main() -> None:
     else:
         out_path = PROCESSED_DIR / "prithvi_chips.npz"
 
-    cache_dir = PROCESSED_DIR / (
-        "_ckpt_prithvi_dryrun" if args.dry_run else "_ckpt_prithvi"
-    )
+    if args.cache_dir is not None:
+        cache_dir = args.cache_dir
+    else:
+        cache_dir = PROCESSED_DIR / (
+            "_ckpt_prithvi_dryrun" if args.dry_run else "_ckpt_prithvi"
+        )
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     sample_ids = gdf["sample_id"].to_numpy(dtype=np.int64)
@@ -260,44 +285,65 @@ def main() -> None:
         dtype=np.int16,
     )
 
+    reused_sids: set[int] = set()
+    if args.existing_chips is not None and args.existing_chips.exists() and not args.dry_run:
+        with np.load(args.existing_chips) as old_npz:
+            old_sids = old_npz["sample_id"].astype(np.int64)
+            old_chips = old_npz["chips"]
+            for old_idx, sid in enumerate(old_sids):
+                sid_int = int(sid)
+                if sid_int in id_to_pos:
+                    chips_tensor[id_to_pos[sid_int]] = old_chips[old_idx]
+                    reused_sids.add(sid_int)
+        print(
+            f"Incremental mode: reused {len(reused_sids)} chips from {args.existing_chips.name}; "
+            f"downloading {n_samples - len(reused_sids)} new chips.",
+            flush=True,
+        )
+
     total_imputed_pixels = 0
     # Submit in spatial order so nearby polygons share hot GEE tile caches,
     # while writing into chips_tensor in sample_id order.
     block_xy = gdf["spatial_block"].str.split("_", expand=True).astype(int)
-    submit_order = (
-        gdf.assign(_bx=block_xy[0], _by=block_xy[1])
-        .sort_values(["district", "_bx", "_by", "sample_id"])
-        .index.to_numpy()
-    )
+    submit_order = [
+        i
+        for i in (
+            gdf.assign(_bx=block_xy[0], _by=block_xy[1])
+            .sort_values(["district", "_bx", "_by", "sample_id"])
+            .index.to_numpy()
+        )
+        if int(sample_ids[i]) not in reused_sids
+    ]
 
-    with ThreadPoolExecutor(max_workers=args.workers) as executor:
-        futures = [
-            executor.submit(
-                download_single_chip,
-                int(sample_ids[i]),
-                float(cx_utm[i]),
-                float(cy_utm[i]),
-                stacked_img,
-                args.scale,
-                cache_dir / f"chip_{int(sample_ids[i]):05d}.npy",
-            )
-            for i in submit_order
-        ]
-        for fut in tqdm(
-            as_completed(futures),
-            total=len(futures),
-            desc="Prithvi chips",
-            mininterval=5.0,
-        ):
-            sid, chip, imputed = fut.result()
-            chips_tensor[id_to_pos[sid]] = chip
-            total_imputed_pixels += imputed
+    if submit_order:
+        with ThreadPoolExecutor(max_workers=args.workers) as executor:
+            futures = [
+                executor.submit(
+                    download_single_chip,
+                    int(sample_ids[i]),
+                    float(cx_utm[i]),
+                    float(cy_utm[i]),
+                    stacked_img,
+                    args.scale,
+                    cache_dir / f"chip_{int(sample_ids[i]):05d}.npy",
+                )
+                for i in submit_order
+            ]
+            for fut in tqdm(
+                as_completed(futures),
+                total=len(futures),
+                desc="Prithvi chips",
+                mininterval=5.0,
+            ):
+                sid, chip, imputed = fut.result()
+                chips_tensor[id_to_pos[sid]] = chip
+                total_imputed_pixels += imputed
 
-    total_elements = chips_tensor.size
-    imputed_pct = 100.0 * total_imputed_pixels / total_elements if total_elements else 0.0
+    new_elements = len(submit_order) * chips_tensor[0].size if submit_order else 0
+    imputed_pct = 100.0 * total_imputed_pixels / new_elements if new_elements else 0.0
     print(
-        f"Downloaded {n_samples} chips | imputed cloud-gap elements: "
-        f"{total_imputed_pixels}/{total_elements} ({imputed_pct:.3f}%)"
+        f"Completed {n_samples} chips (reused={len(reused_sids)}, downloaded={len(submit_order)}) | "
+        f"imputed new cloud-gap elements: {total_imputed_pixels}/{new_elements} ({imputed_pct:.3f}%)"
     )
 
     years, doys = compute_window_metadata()
@@ -323,8 +369,7 @@ def main() -> None:
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_npz = out_path.with_suffix(".tmp.npz")
-    np.savez_compressed(
-        tmp_npz,
+    save_kwargs: dict[str, object] = dict(
         chips=chips_tensor,
         sample_id=sample_ids,
         lat=lats,
@@ -342,6 +387,9 @@ def main() -> None:
         window_ends=np.array([w[1] for w in BIMONTHLY_WINDOWS], dtype=str),
         scale_m=np.int32(args.scale),
     )
+    if "split" in gdf.columns:
+        save_kwargs["split"] = gdf["split"].to_numpy(dtype=str)
+    np.savez_compressed(tmp_npz, **save_kwargs)
     tmp_npz.replace(out_path)
 
     # Read-back verification
