@@ -149,6 +149,108 @@ def build_html_report(
     out_html.write_text(html, encoding="utf-8")
 
 
+def _add_styled_docx_table(doc: Any, df: pd.DataFrame, max_rows: int | None = None) -> None:
+    from docx.oxml import OxmlElement, parse_xml
+    from docx.oxml.ns import nsdecls, qn
+    from docx.shared import Pt, RGBColor
+
+    sub = df.head(max_rows) if max_rows else df
+    table = doc.add_table(rows=1, cols=len(sub.columns))
+    table.style = "Table Grid"
+    hdr_cells = table.rows[0].cells
+    for j, col in enumerate(sub.columns):
+        hdr_cells[j].text = str(col)
+        shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="065F46"/>')
+        hdr_cells[j]._tc.get_or_add_tcPr().append(shading)
+        for p in hdr_cells[j].paragraphs:
+            for r in p.runs:
+                r.bold = True
+                r.font.size = Pt(8)
+                r.font.color.rgb = RGBColor(255, 255, 255)
+
+    for i, (_, row) in enumerate(sub.iterrows()):
+        cells = table.add_row().cells
+        bg = "F8FAFC" if i % 2 == 1 else "FFFFFF"
+        for j, col in enumerate(sub.columns):
+            val = row[col]
+            cells[j].text = f"{val:.4f}" if isinstance(val, float) and pd.notna(val) else ("" if pd.isna(val) else str(val))
+            shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{bg}"/>')
+            cells[j]._tc.get_or_add_tcPr().append(shading)
+            for p in cells[j].paragraphs:
+                for r in p.runs:
+                    r.font.size = Pt(7.5)
+        trPr = table.rows[-1]._tr.get_or_add_trPr()
+        trPr.append(OxmlElement("w:cantSplit"))
+
+
+def build_docx_report(
+    ov_df: pd.DataFrame,
+    pc_df: pd.DataFrame,
+    tw_df: pd.DataFrame,
+    area_df: pd.DataFrame,
+    out_docx: Path,
+) -> None:
+    from docx import Document
+    from docx.shared import Inches, Pt, RGBColor
+
+    doc = Document()
+    for sec in doc.sections:
+        sec.top_margin = Inches(0.6)
+        sec.bottom_margin = Inches(0.6)
+        sec.left_margin = Inches(0.55)
+        sec.right_margin = Inches(0.55)
+
+    title = doc.add_heading("Mandya & Karnataka Crop Classification — Complete Analytical Report", level=0)
+    for r in title.runs:
+        r.font.color.rgb = RGBColor(6, 95, 70)
+
+    p_meta = doc.add_paragraph(
+        f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')} | Locked 20% Holdout Ground Truth (N = 3,245) | "
+        "Sentinel-1 SAR + Sentinel-2 Optical + Prithvi-EO-2.0-600M-TL + Ancillary Fusion"
+    )
+    p_meta.runs[0].font.size = Pt(9.5)
+
+    bin_top = ov_df[ov_df["task"] == "binary"].sort_values("oa", ascending=False).iloc[0]
+    mc_top = ov_df[ov_df["task"] == "multiclass"].sort_values("oa", ascending=False).iloc[0]
+    doc.add_heading("1. Executive Summary", level=1)
+    doc.add_paragraph(
+        f"All 8 production pipelines were trained strictly on the 80% training split (12,983 polygons) and evaluated "
+        f"on the untouched 20% holdout test split (3,245 polygons) across 24 crop classes. "
+        f"Best Binary Sugarcane accuracy: {bin_top['model']} (OA = {bin_top['oa']:.4f}, Sugarcane F1 = {bin_top['sugarcane_f1']:.4f}, "
+        f"ROC-AUC = {bin_top['roc_auc']:.4f}). Best 24-Class accuracy: {mc_top['model']} (OA = {mc_top['oa']:.4f}, "
+        f"Macro-F1 = {mc_top['macro_f1']:.4f}, Kappa = {mc_top['kappa']:.4f})."
+    )
+
+    doc.add_heading("2. Complete All-Models Evaluation (Binary & 24-Class)", level=1)
+    ov_cols = [c for c in ["model", "task", "oa", "macro_f1", "weighted_f1", "sugarcane_precision", "sugarcane_recall", "sugarcane_f1", "roc_auc", "pr_auc", "kappa"] if c in ov_df.columns]
+    _add_styled_docx_table(doc, ov_df[ov_cols])
+
+    doc.add_heading("3. TWDTW Sensor Ablation (S1 Only vs. S2 Only vs. S1+S2)", level=1)
+    tw_cols = [c for c in ["model", "task", "oa", "sugarcane_precision", "sugarcane_recall", "sugarcane_f1", "macro_f1", "alpha", "beta", "n_prototypes", "knn_k"] if c in tw_df.columns]
+    _add_styled_docx_table(doc, tw_df[tw_cols])
+
+    doc.add_heading("4. Per-Crop Precision, Recall, F1 & Support (Top 2 Models)", level=1)
+    pc_sub = pc_df[pc_df["model"].isin([bin_top["model"], mc_top["model"]])]
+    _add_styled_docx_table(doc, pc_sub)
+
+    doc.add_heading("5. Mandya 100m Crop Area Breakdown (ha & %)", level=1)
+    _add_styled_docx_table(doc, area_df)
+
+    fig_paths = [
+        ("Holdout Confusion Matrix", FIGURES_DIR / "fig_test20_confusion.png"),
+        ("Per-Crop Holdout F1 Comparison", FIGURES_DIR / "fig_test20_per_crop_f1.png"),
+        ("Multi-Modal Feature Contribution (Prithvi vs. S2 vs. S1)", FIGURES_DIR / "fig4_shap_feature_importance.png"),
+    ]
+    avail_figs = [(cap, p) for cap, p in fig_paths if p.exists()]
+    if avail_figs:
+        doc.add_heading("6. Holdout Diagnostics & Feature Attribution (300 DPI)", level=1)
+        for cap, fp in avail_figs:
+            doc.add_paragraph(cap).runs[0].bold = True
+            doc.add_picture(str(fp), width=Inches(6.8))
+
+    doc.save(out_docx)
+
+
 def main() -> None:
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     ov_df = pd.read_csv(METRICS_DIR / "test_20pct_overall_metrics.csv")
@@ -158,10 +260,13 @@ def main() -> None:
 
     out_xlsx = REPORTS_DIR / "Mandya_All_Models_Metrics.xlsx"
     out_html = REPORTS_DIR / "Mandya_All_Models_Analytical_Report.html"
+    out_docx = REPORTS_DIR / "Mandya_All_Models_Analytical_Report.docx"
     build_excel_report(ov_df, pc_df, tw_df, area_df, out_xlsx)
     build_html_report(ov_df, pc_df, tw_df, area_df, out_html)
+    build_docx_report(ov_df, pc_df, tw_df, area_df, out_docx)
     print(f"Generated {out_html} ({out_html.stat().st_size / 1024:.1f} KB)")
     print(f"Generated {out_xlsx} ({out_xlsx.stat().st_size / 1024:.1f} KB)")
+    print(f"Generated {out_docx} ({out_docx.stat().st_size / 1024:.1f} KB)")
 
 
 if __name__ == "__main__":

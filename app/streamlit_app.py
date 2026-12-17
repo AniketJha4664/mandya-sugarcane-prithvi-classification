@@ -975,20 +975,37 @@ def render_validation_dashboard_fragment() -> None:
 
     rep_html = REPORTS_DIR / "Mandya_All_Models_Analytical_Report.html"
     rep_xlsx = REPORTS_DIR / "Mandya_All_Models_Metrics.xlsx"
-    if rep_html.exists() or rep_xlsx.exists():
+    rep_docx = REPORTS_DIR / "Mandya_All_Models_Analytical_Report.docx"
+    if not rep_docx.exists() and not ov_df.empty and not pc_df.empty and not tw_df.empty:
+        try:
+            rep_mod = importlib.import_module("11_generate_analytical_report")
+            area_df_r = load_csv_cached(str(METRICS_DIR / "mandya_area_stats.csv"))
+            REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+            rep_mod.build_docx_report(ov_df, pc_df, tw_df, area_df_r, rep_docx)
+        except Exception:
+            pass
+    if rep_html.exists() or rep_xlsx.exists() or rep_docx.exists():
         st.markdown("#### Download Complete Analytical Report (All 8 Models)")
-        rc1, rc2 = st.columns(2)
-        if rep_html.exists():
+        rc1, rc2, rc3 = st.columns(3)
+        if rep_docx.exists():
             rc1.download_button(
-                "Download Complete Analytical Report (HTML / Print-to-PDF)",
+                "Download Complete Analytical Report (.docx)",
+                data=rep_docx.read_bytes(),
+                file_name="Mandya_All_Models_Analytical_Report.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                width="stretch",
+            )
+        if rep_html.exists():
+            rc2.download_button(
+                "Download Analytical Report (HTML / PDF)",
                 data=rep_html.read_bytes(),
                 file_name="Mandya_All_Models_Analytical_Report.html",
                 mime="text/html",
                 width="stretch",
             )
         if rep_xlsx.exists():
-            rc2.download_button(
-                "Download All-Models Metrics Workbook (.xlsx)",
+            rc3.download_button(
+                "Download Metrics Workbook (.xlsx)",
                 data=rep_xlsx.read_bytes(),
                 file_name="Mandya_All_Models_Metrics.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

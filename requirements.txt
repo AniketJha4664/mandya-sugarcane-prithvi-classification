@@ -13,6 +13,7 @@ pydeck
 folium
 streamlit-folium
 openpyxl
+python-docx
 python-dotenv
 earthengine-api
 numba
