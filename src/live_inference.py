@@ -37,6 +37,7 @@ import torch
 import torch.nn.functional as F
 from pyproj import Transformer
 from scipy.signal import savgol_filter
+from shapely import force_2d
 from shapely.geometry import Point, box, mapping, shape
 
 SRC_DIR = Path(__file__).resolve().parent
@@ -186,6 +187,8 @@ class LiveCropPredictor:
         # Load Fast S1+S2 Bundle (LightGBM + L-TAE + TWDTW reference)
         self.s1s2_lgb_bin = joblib.load(bundle_dir / "s1s2_lgb_binary.joblib")
         self.s1s2_lgb_mc = joblib.load(bundle_dir / "s1s2_lgb_multiclass.joblib")
+        self.s1s2_lgb_bin.set_params(n_jobs=1)
+        self.s1s2_lgb_mc.set_params(n_jobs=1)
         seq_sc = np.load(bundle_dir / "s1s2_seq_scaler.npz")
         self.seq_mean = seq_sc["mean"].astype(np.float32)
         self.seq_std = seq_sc["std"].astype(np.float32)
@@ -216,6 +219,10 @@ class LiveCropPredictor:
         self.prithvi_lgb_bin = joblib.load(bundle_dir / "prithvi_lgb_binary.joblib")
         self.prithvi_xgb_mc = joblib.load(bundle_dir / "prithvi_xgb_multiclass.joblib")
         self.prithvi_lgb_mc = joblib.load(bundle_dir / "prithvi_lgb_multiclass.joblib")
+        for m_xgb in (self.prithvi_xgb_bin, self.prithvi_xgb_mc):
+            m_xgb.set_params(n_jobs=1, device="cpu")
+        for m_lgb in (self.prithvi_lgb_bin, self.prithvi_lgb_mc):
+            m_lgb.set_params(n_jobs=1)
 
         self.to_utm = Transformer.from_crs("EPSG:4326", gee_common.METRIC_CRS, always_xy=True)
 
@@ -266,7 +273,7 @@ class LiveCropPredictor:
             max_retries=3,
             base_delay=1.5,
             label="live S1 reduceRegion",
-        )
+        ) or {}
         return {
             idx_name: [props.get(f"{idx_name}_t{t:02d}") for t in range(N_STEPS)]
             for idx_name in S1_INDICES
@@ -311,7 +318,7 @@ class LiveCropPredictor:
             max_retries=3,
             base_delay=1.5,
             label="live S2 reduceRegion",
-        )
+        ) or {}
         return {
             idx_name: [props.get(f"{idx_name}_t{t:02d}") for t in range(N_STEPS)]
             for idx_name in S2_INDICES
@@ -422,18 +429,27 @@ class LiveCropPredictor:
         start_date: str = DEFAULT_START_DATE,
         end_date: str = DEFAULT_END_DATE,
         use_prithvi: bool = True,
+        progress_callback: Any | None = None,
     ) -> dict[str, Any]:
         """Run end-to-end live GEE + ML/DL/Prithvi prediction for any WGS84 Shapely geometry."""
+        def _notify(msg: str) -> None:
+            if progress_callback is not None:
+                progress_callback(msg)
+
         t0 = time.perf_counter()
+        _notify("Connecting to Google Earth Engine High-Volume Endpoint...")
         self._ensure_gee()
 
-        centroid = geom_wgs84.centroid
+        geom_clean = force_2d(geom_wgs84)
+        if not geom_clean.is_valid:
+            geom_clean = geom_clean.make_valid()
+        centroid = geom_clean.centroid
         lat = float(centroid.y)
         lon = float(centroid.x)
         cx_utm, cy_utm = self.to_utm.transform(lon, lat)
 
         # If geometry is a Point, buffer 30m in UTM so reduceRegion samples field pixels cleanly
-        if geom_wgs84.geom_type == "Point":
+        if geom_clean.geom_type == "Point":
             poly_utm = Point(cx_utm, cy_utm).buffer(30.0)
             to_wgs = Transformer.from_crs(gee_common.METRIC_CRS, "EPSG:4326", always_xy=True)
             from shapely.ops import transform as shp_transform
@@ -441,7 +457,7 @@ class LiveCropPredictor:
             poly_wgs = shp_transform(to_wgs.transform, poly_utm)
             reduce_scale = 10.0
         else:
-            poly_wgs = geom_wgs84
+            poly_wgs = geom_clean
             # Estimate size in degrees -> switch to 20m scale if huge polygon
             area_deg2 = float(poly_wgs.area)
             reduce_scale = 20.0 if area_deg2 > 1e-4 else 10.0
@@ -450,7 +466,10 @@ class LiveCropPredictor:
         roi_bounds = ee_geom.buffer(50.0).bounds()
         windows = build_dynamic_24_windows(start_date, end_date)
 
-        t_gee_0 = time.perf_counter()
+        _notify(
+            "Fetching live Sentinel-1 (RVI, BR) + Sentinel-2 (NDVI, EVI, SAVI)"
+            + (" + 6-band Prithvi chip from GEE..." if use_prithvi else " from GEE...")
+        )
         raw_vals: dict[str, list[float | None]] = {}
         chip_data = None
         t_chip_sec = 0.0
@@ -480,8 +499,18 @@ class LiveCropPredictor:
 
         t_inf_0 = time.perf_counter()
         curves, stats, valid_counts = _smooth_single_timeseries(raw_vals, windows)
-        X_ts = np.array([[stats[col] for col in self.ts_feature_cols]], dtype=np.float32)  # (1, 155)
-        X_seq = np.stack([curves[idx] for idx in ALL_INDICES], axis=-1)[None, :, :].astype(np.float32)  # (1, 24, 5)
+        X_ts = np.nan_to_num(
+            np.array([[stats[col] for col in self.ts_feature_cols]], dtype=np.float32),
+            nan=0.0,
+            posinf=0.0,
+            neginf=0.0,
+        )  # (1, 155)
+        X_seq = np.nan_to_num(
+            np.stack([curves[idx] for idx in ALL_INDICES], axis=-1)[None, :, :].astype(np.float32),
+            nan=0.0,
+            posinf=0.0,
+            neginf=0.0,
+        )  # (1, 24, 5)
 
         # TWDTW nearest template comparison
         X_seq_tw_z = ((X_seq.astype(np.float64) - self.tw_mean) / self.tw_std)
@@ -494,6 +523,7 @@ class LiveCropPredictor:
         ]
 
         if use_prithvi and chip_data is not None:
+            _notify("Running CUDA FP16 Prithvi-EO-2.0-600M-TL embeddings & XGB+LGB ensemble...")
             chips, t_coords, l_coords = chip_data
             emb = self._compute_single_prithvi_embedding(chips, t_coords, l_coords)
             emb_scaled = self.prithvi_scaler.transform(emb)
@@ -513,6 +543,7 @@ class LiveCropPredictor:
             thresh_bin = float(self.meta["prithvi_bin_threshold"])
             mode_name = "Full Prithvi-600M + S1 + S2 Ensemble (LGB+XGB)"
         else:
+            _notify("Running Fast S1+S2 LightGBM + L-TAE temporal attention ensemble...")
             X_seq_s = ((X_seq - self.seq_mean) / self.seq_std).astype(np.float32)
             with torch.inference_mode():
                 x_t = torch.from_numpy(X_seq_s).to(self.device)
@@ -529,20 +560,43 @@ class LiveCropPredictor:
             thresh_bin = float(self.meta["s1s2_bin_threshold"])
             mode_name = "Fast S1 + S2 Live Fallback (LGB+LTAE)"
 
-        p_mc = np.asarray(p_mc, dtype=np.float64)
+        p_mc = np.nan_to_num(np.asarray(p_mc, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
         p_mc = np.clip(p_mc, 0.0, None)
         if p_mc.sum() > 0:
             p_mc = p_mc / p_mc.sum()
+        p_bin = float(np.clip(np.nan_to_num(p_bin, nan=0.5), 0.0, 1.0))
 
         order = np.argsort(-p_mc)
         top3 = [{"crop": self.classes[int(i)], "probability": round(float(p_mc[int(i)]), 4)} for i in order[:3]]
         pred_crop = self.classes[int(order[0])]
         t_inf_sec = time.perf_counter() - t_inf_0
 
+        ts_payload = {
+            "dates": [w[5] for w in windows],
+            "elapsed_days": [round(float(w[4]), 1) for w in windows],
+            "NDVI": [round(float(v), 4) for v in curves["NDVI"]],
+            "EVI": [round(float(v), 4) for v in curves["EVI"]],
+            "SAVI": [round(float(v), 4) for v in curves["SAVI"]],
+            "RVI": [round(float(v), 4) for v in curves["RVI"]],
+            "BR": [round(float(v), 4) for v in curves["BR"]],
+            "raw_valid_steps": valid_counts,
+        }
+
         return {
+            "predicted_crop": pred_crop,
+            "sugarcane_prob": round(p_bin, 4),
+            "top3_crops": top3,
+            "mode_used": mode_name,
+            "timeseries": ts_payload,
+            "latency_sec": {
+                "total": round(time.perf_counter() - t0, 2),
+                "gee_s1_s2": round(t_s1s2_sec, 2),
+                "gee_prithvi_chip": round(t_chip_sec, 2),
+                "inference": round(t_inf_sec, 3),
+            },
+            # Detailed / compatible fields
             "mode": mode_name,
             "use_prithvi": bool(use_prithvi),
-            "predicted_crop": pred_crop,
             "sugarcane_probability": round(p_bin, 4),
             "sugarcane_threshold": round(thresh_bin, 4),
             "is_sugarcane_binary": bool(p_bin >= thresh_bin),
@@ -550,24 +604,9 @@ class LiveCropPredictor:
             "all_class_probabilities": {c: round(float(p_mc[i]), 5) for i, c in enumerate(self.classes)},
             "twdtw_nearest_crop": twdtw_top3[0]["crop"],
             "twdtw_top3": twdtw_top3,
-            "phenology_series": {
-                "dates": [w[5] for w in windows],
-                "elapsed_days": [round(float(w[4]), 1) for w in windows],
-                "RVI": [round(float(v), 4) for v in curves["RVI"]],
-                "BR": [round(float(v), 4) for v in curves["BR"]],
-                "NDVI": [round(float(v), 4) for v in curves["NDVI"]],
-                "EVI": [round(float(v), 4) for v in curves["EVI"]],
-                "SAVI": [round(float(v), 4) for v in curves["SAVI"]],
-                "raw_valid_steps": valid_counts,
-            },
+            "phenology_series": ts_payload,
             "location": {"lat": round(lat, 6), "lon": round(lon, 6), "utm_x": round(float(cx_utm), 2), "utm_y": round(float(cy_utm), 2)},
             "date_range": {"start_date": start_date, "end_date": end_date},
-            "latency_sec": {
-                "total": round(time.perf_counter() - t0, 2),
-                "gee_s1_s2": round(t_s1s2_sec, 2),
-                "gee_prithvi_chip": round(t_chip_sec, 2),
-                "inference": round(t_inf_sec, 3),
-            },
         }
 
     def predict_point(
@@ -577,9 +616,16 @@ class LiveCropPredictor:
         start_date: str = DEFAULT_START_DATE,
         end_date: str = DEFAULT_END_DATE,
         use_prithvi: bool = True,
+        progress_callback: Any | None = None,
     ) -> dict[str, Any]:
         """Predict crop class and Sugarcane probability for any (lat, lon)."""
-        return self.predict_geometry(Point(lon, lat), start_date=start_date, end_date=end_date, use_prithvi=use_prithvi)
+        return self.predict_geometry(
+            Point(lon, lat),
+            start_date=start_date,
+            end_date=end_date,
+            use_prithvi=use_prithvi,
+            progress_callback=progress_callback,
+        )
 
     def predict_bbox(
         self,
@@ -590,6 +636,7 @@ class LiveCropPredictor:
         start_date: str = DEFAULT_START_DATE,
         end_date: str = DEFAULT_END_DATE,
         use_prithvi: bool = True,
+        progress_callback: Any | None = None,
     ) -> dict[str, Any]:
         """Predict dominant crop class over a WGS84 bounding box."""
         return self.predict_geometry(
@@ -597,6 +644,7 @@ class LiveCropPredictor:
             start_date=start_date,
             end_date=end_date,
             use_prithvi=use_prithvi,
+            progress_callback=progress_callback,
         )
 
     def predict_geojson(
@@ -605,6 +653,7 @@ class LiveCropPredictor:
         start_date: str = DEFAULT_START_DATE,
         end_date: str = DEFAULT_END_DATE,
         use_prithvi: bool = True,
+        progress_callback: Any | None = None,
     ) -> dict[str, Any]:
         """Predict from a GeoJSON Geometry or Feature / FeatureCollection."""
         gtype = geojson_obj.get("type")
@@ -614,7 +663,13 @@ class LiveCropPredictor:
             geom_dict = geojson_obj["geometry"]
         else:
             geom_dict = geojson_obj
-        return self.predict_geometry(shape(geom_dict), start_date=start_date, end_date=end_date, use_prithvi=use_prithvi)
+        return self.predict_geometry(
+            shape(geom_dict),
+            start_date=start_date,
+            end_date=end_date,
+            use_prithvi=use_prithvi,
+            progress_callback=progress_callback,
+        )
 
     def predict_vector_file(
         self,
@@ -623,13 +678,20 @@ class LiveCropPredictor:
         start_date: str = DEFAULT_START_DATE,
         end_date: str = DEFAULT_END_DATE,
         use_prithvi: bool = True,
+        progress_callback: Any | None = None,
     ) -> dict[str, Any]:
         """Predict for a selected feature in an uploaded .geojson / .shp / .gpkg file."""
         gdf = gpd.read_file(file_path)
         if gdf.crs is not None and gdf.crs.to_epsg() != 4326:
             gdf = gdf.to_crs("EPSG:4326")
         geom = gdf.geometry.iloc[feature_index]
-        return self.predict_geometry(geom, start_date=start_date, end_date=end_date, use_prithvi=use_prithvi)
+        return self.predict_geometry(
+            geom,
+            start_date=start_date,
+            end_date=end_date,
+            use_prithvi=use_prithvi,
+            progress_callback=progress_callback,
+        )
 
 
 _GLOBAL_PREDICTOR: LiveCropPredictor | None = None
