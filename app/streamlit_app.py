@@ -16,6 +16,7 @@ import importlib
 import json
 import sys
 import tempfile
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ from plotly.subplots import make_subplots
 import rasterio
 from rasterio.warp import Resampling, calculate_default_transform, reproject
 from sklearn.metrics import accuracy_score, f1_score
+from shapely.geometry import Point
 import streamlit as st
 from streamlit_folium import st_folium
 
@@ -430,6 +432,12 @@ def main() -> None:
         st.session_state["last_map_click"] = None
     if "prediction_result" not in st.session_state:
         st.session_state["prediction_result"] = None
+    if "cached_point_features" not in st.session_state:
+        st.session_state["cached_point_features"] = None
+    if "cached_point_key" not in st.session_state:
+        st.session_state["cached_point_key"] = None
+    if "last_eval_sig" not in st.session_state:
+        st.session_state["last_eval_sig"] = None
     if "upload_batch_result" not in st.session_state:
         st.session_state["upload_batch_result"] = None
 
@@ -568,16 +576,31 @@ def main() -> None:
                             _step_log("Ensuring Prithvi-EO-2.0-600M-TL backbone is warm on CUDA...")
                             warm_prithvi_backbone()
 
-                        result = predictor.predict_point(
-                            lat=float(st.session_state["selected_lat"]),
-                            lon=float(st.session_state["selected_lon"]),
+                        t_live0 = time.perf_counter()
+                        feat_bundle = predictor.fetch_features_for_geometry(
+                            Point(float(st.session_state["selected_lon"]), float(st.session_state["selected_lat"])),
                             start_date=start_d.isoformat(),
                             end_date=end_d.isoformat(),
-                            use_prithvi=active_prithvi,
-                            model_name=active_model,
+                            fetch_prithvi=active_prithvi,
                             progress_callback=_step_log,
                         )
+                        _step_log(f"Running {active_model}" + (" + Prithvi-EO-2.0-600M-TL..." if active_prithvi else " (S1 + S2)..."))
+                        result = predictor.predict_from_features(
+                            feat_bundle,
+                            model_name=active_model,
+                            use_prithvi=active_prithvi,
+                            total_elapsed_override=time.perf_counter() - t_live0,
+                        )
+                        cur_key = (
+                            round(float(st.session_state["selected_lat"]), 6),
+                            round(float(st.session_state["selected_lon"]), 6),
+                            start_d.isoformat(),
+                            end_d.isoformat(),
+                        )
                         result["gt_hint"] = st.session_state.get("selected_gt_hint")
+                        st.session_state["cached_point_features"] = feat_bundle
+                        st.session_state["cached_point_key"] = cur_key
+                        st.session_state["last_eval_sig"] = (cur_key, active_model, active_prithvi)
                         st.session_state["prediction_result"] = result
                         status.update(
                             label=f"Analysis Complete — Predicted: {result['predicted_crop']} ({result['latency_sec']['total']:.2f}s)",
@@ -586,6 +609,35 @@ def main() -> None:
                     except Exception as exc:
                         status.update(label="Live Satellite Analysis Failed", state="error", expanded=True)
                         st.error(f"Prediction error: {exc}")
+            else:
+                # Auto re-predict instantaneously (<1s) whenever Model or Prithvi toggle changes for the cached point
+                cur_key = (
+                    round(float(st.session_state["selected_lat"]), 6),
+                    round(float(st.session_state["selected_lon"]), 6),
+                    start_d.isoformat(),
+                    end_d.isoformat(),
+                )
+                desired_sig = (cur_key, active_model, active_prithvi)
+                if (
+                    st.session_state.get("cached_point_features") is not None
+                    and st.session_state.get("cached_point_key") == cur_key
+                    and st.session_state.get("last_eval_sig") != desired_sig
+                ):
+                    try:
+                        feat_b = st.session_state["cached_point_features"]
+                        if active_prithvi and feat_b.get("emb") is None:
+                            with st.spinner("Fetching Prithvi-EO-2.0-600M chip for cached point..."):
+                                warm_prithvi_backbone()
+                                feat_b = predictor.ensure_prithvi_in_features(feat_b)
+                                st.session_state["cached_point_features"] = feat_b
+                        re_res = predictor.predict_from_features(
+                            feat_b, model_name=active_model, use_prithvi=active_prithvi
+                        )
+                        re_res["gt_hint"] = st.session_state.get("selected_gt_hint")
+                        st.session_state["prediction_result"] = re_res
+                        st.session_state["last_eval_sig"] = desired_sig
+                    except Exception as exc:
+                        st.error(f"Auto re-prediction error: {exc}")
 
         with right_col:
             st.markdown("### 2. Live Classification & Phenology Output")
@@ -657,11 +709,20 @@ def main() -> None:
                 st.plotly_chart(make_phenology_plotly(res["timeseries"]), width="stretch", config={"displayModeBar": True})
                 st.markdown("</div>", unsafe_allow_html=True)
 
+                cached_feat = st.session_state.get("cached_point_features")
+                if cached_feat is not None:
+                    with st.expander("Compare All 10 Models on This Point", expanded=False):
+                        if active_prithvi and cached_feat.get("emb") is None:
+                            st.info("Enable Prithvi prediction once or toggle Prithvi OFF to compare all 10 S1+S2 models.")
+                        else:
+                            comp_rows = predictor.compare_all_models_from_features(cached_feat, use_prithvi=active_prithvi)
+                            st.dataframe(pd.DataFrame(comp_rows), width="stretch", hide_index=True)
+
     # =========================================================================
-    # TAB 2: INTERACTIVE MANDYA MAP WITH ALL CLASSIFIED POINTS
+    # TAB 2: MANDYA CLASSIFICATION MAPS (BINARY + ALL-CROP WITH ALL POINTS)
     # =========================================================================
     with tab2:
-        st.markdown("### Mandya District — All Classified Ground-Truth & Holdout Points Map")
+        st.markdown("### Mandya District — Binary & All-Crop Classification Maps (All Classified Points)")
         pts_df, boundary_gj = load_mandya_points_and_boundary()
         bundle_meta = json.loads((BUNDLE_DIR / "label_encoder.json").read_text(encoding="utf-8"))
         classes = bundle_meta["classes"]
@@ -669,20 +730,18 @@ def main() -> None:
         if pts_df.empty:
             st.warning("Precomputed Mandya points file not found. Run `python src/10_train_live_production.py --complete-bundle`.")
         else:
-            f_c1, f_c2, f_c3, f_c4 = st.columns([1.2, 1.5, 1.1, 1.0])
+            f_c1, f_c2, f_c3 = st.columns([1.8, 1.1, 1.1])
             with f_c1:
-                view_mode = st.radio("Map Color View", options=["Binary View (Sugarcane vs. Others)", "Multi-Crop View (24 Classes)"], index=0, horizontal=True)
-            with f_c2:
                 filter_pill = st.radio(
-                    "Point Filter",
+                    "Filter Mandya Points",
                     options=["All Points", "Sugarcane Only", "Non-Sugarcane Only", "Holdout 20% GT Only"],
                     index=0, horizontal=True,
                 )
-            with f_c3:
+            with f_c2:
                 crop_opts = ["All Crops"] + sorted(pts_df["predicted_crop"].unique().tolist())
                 specific_crop = st.selectbox("Filter by Specific Crop", options=crop_opts, index=0)
-            with f_c4:
-                show_raster = st.toggle("Overlay 250m Classification Raster", value=False)
+            with f_c3:
+                show_raster = st.toggle("Overlay 250m Classification Raster", value=True)
 
             sub_df = pts_df.copy()
             if filter_pill == "Sugarcane Only":
@@ -695,63 +754,60 @@ def main() -> None:
             if specific_crop != "All Crops":
                 sub_df = sub_df[sub_df["predicted_crop"] == specific_crop]
 
-            is_binary_view = view_mode.startswith("Binary")
-            fm = folium.Map(location=[12.56, 76.85], zoom_start=10, tiles="CartoDB positron", prefer_canvas=True)
-            folium.TileLayer(
-                tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-                attr="Esri World Imagery", name="Esri Satellite",
-            ).add_to(fm)
+            def _build_mandya_dual_folium(is_bin: bool) -> folium.Map:
+                fmap = folium.Map(location=[12.56, 76.85], zoom_start=10, tiles="CartoDB positron", prefer_canvas=True)
+                folium.TileLayer(
+                    tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+                    attr="Esri World Imagery", name="Esri Satellite",
+                ).add_to(fmap)
+                if boundary_gj is not None:
+                    folium.GeoJson(
+                        boundary_gj, name="Mandya Boundary",
+                        style_function=lambda _: {"color": "#0F172A", "weight": 2.4, "fillOpacity": 0.02},
+                    ).add_to(fmap)
+                if show_raster:
+                    tif_p = MAPS_DIR / ("mandya_sugarcane_binary.tif" if is_bin else "mandya_multicrop.tif")
+                    if tif_p.exists():
+                        rgba_ov, wgs_bounds = raster_to_wgs84_overlay(str(tif_p), is_bin, classes)
+                        folium.raster_layers.ImageOverlay(
+                            image=rgba_ov, bounds=wgs_bounds, opacity=0.55,
+                            name="250m Binary Raster" if is_bin else "250m All-Crop Raster",
+                        ).add_to(fmap)
 
-            if boundary_gj is not None:
-                folium.GeoJson(
-                    boundary_gj,
-                    name="Mandya District Boundary",
-                    style_function=lambda _: {"color": "#0F172A", "weight": 2.5, "fillOpacity": 0.03},
-                ).add_to(fm)
+                fg = folium.FeatureGroup(name=f"Mandya Points ({len(sub_df):,})")
+                for rec in sub_df.itertuples(index=False):
+                    if is_bin:
+                        col_hex = "#10B981" if rec.is_sugarcane_pred == 1 else "#6366F1"
+                    else:
+                        col_hex = CROP_BADGE_COLORS.get(rec.predicted_crop, "#64748B")
+                    split_badge = "Holdout 20% GT" if rec.split == "test_20pct" else "Train 80%"
+                    popup_html = (
+                        f"<div style='font-family:Plus Jakarta Sans,sans-serif; font-size:12px; min-width:210px;'>"
+                        f"<div style='font-weight:800; font-size:13px; color:{col_hex}; margin-bottom:4px;'>"
+                        f"Predicted: {rec.predicted_crop}</div>"
+                        f"<b>True GT Crop:</b> {rec.true_crop}<br>"
+                        f"<b>Sugarcane Prob:</b> {rec.sugarcane_prob * 100:.1f}%<br>"
+                        f"<b>Split:</b> {split_badge}<br>"
+                        f"<b>Season:</b> {rec.season}<br>"
+                        f"<b>Coords:</b> {rec.lat:.5f}, {rec.lon:.5f}</div>"
+                    )
+                    folium.CircleMarker(
+                        location=[float(rec.lat), float(rec.lon)], radius=4.2, color=col_hex,
+                        fill=True, fill_color=col_hex, fill_opacity=0.84, weight=0.7,
+                        popup=folium.Popup(popup_html, max_width=280),
+                    ).add_to(fg)
+                fg.add_to(fmap)
+                folium.LayerControl().add_to(fmap)
+                return fmap
 
-            if show_raster:
-                tif_path = MAPS_DIR / ("mandya_sugarcane_binary.tif" if is_binary_view else "mandya_multicrop.tif")
-                if tif_path.exists():
-                    rgba_ov, wgs_bounds = raster_to_wgs84_overlay(str(tif_path), is_binary_view, classes)
-                    folium.raster_layers.ImageOverlay(
-                        image=rgba_ov, bounds=wgs_bounds, opacity=0.60, name="250m Classification Raster"
-                    ).add_to(fm)
+            m_left, m_right = st.columns(2, gap="medium")
+            with m_left:
+                st.markdown("#### Binary View (Sugarcane vs. Others + Raster)")
+                st_folium(_build_mandya_dual_folium(True), height=460, width=None, use_container_width=True, returned_objects=[], key="mandya_bin_dual_map")
+            with m_right:
+                st.markdown("#### Multi-Crop View (All 24 Crops + Raster)")
+                st_folium(_build_mandya_dual_folium(False), height=460, width=None, use_container_width=True, returned_objects=[], key="mandya_mc_dual_map")
 
-            pts_fg = folium.FeatureGroup(name=f"Mandya Points ({len(sub_df):,})")
-            for rec in sub_df.itertuples(index=False):
-                if is_binary_view:
-                    col_hex = "#10B981" if rec.is_sugarcane_pred == 1 else "#6366F1"
-                else:
-                    col_hex = CROP_BADGE_COLORS.get(rec.predicted_crop, "#64748B")
-
-                split_badge = "Holdout 20% GT" if rec.split == "test_20pct" else "Train 80%"
-                popup_html = (
-                    f"<div style='font-family:Plus Jakarta Sans,sans-serif; font-size:12px; min-width:210px;'>"
-                    f"<div style='font-weight:800; font-size:13px; color:{col_hex}; margin-bottom:4px;'>"
-                    f"Predicted: {rec.predicted_crop}</div>"
-                    f"<b>True GT Crop:</b> {rec.true_crop}<br>"
-                    f"<b>Sugarcane Prob:</b> {rec.sugarcane_prob * 100:.1f}%<br>"
-                    f"<b>Split:</b> {split_badge}<br>"
-                    f"<b>Season:</b> {rec.season}<br>"
-                    f"<b>Coords:</b> {rec.lat:.5f}, {rec.lon:.5f}"
-                    f"</div>"
-                )
-                folium.CircleMarker(
-                    location=[float(rec.lat), float(rec.lon)],
-                    radius=4.5,
-                    color=col_hex,
-                    fill=True,
-                    fill_color=col_hex,
-                    fill_opacity=0.82,
-                    weight=0.8,
-                    popup=folium.Popup(popup_html, max_width=280),
-                ).add_to(pts_fg)
-
-            pts_fg.add_to(fm)
-            folium.LayerControl().add_to(fm)
-            st_folium(fm, height=540, width=None, use_container_width=True, returned_objects=[], key="mandya_all_points_map")
-
-            # Summary KPI Cards below map
             tot_m = len(pts_df)
             sc_cnt = int((pts_df["is_sugarcane_pred"] == 1).sum())
             non_sc_cnt = tot_m - sc_cnt
@@ -760,38 +816,43 @@ def main() -> None:
             m_hold_sc_f1 = f1_score(pts_df.loc[m_te, "is_sugarcane_true"], pts_df.loc[m_te, "is_sugarcane_pred"], zero_division=0) if m_te.any() else 0.0
 
             mk1, mk2, mk3, mk4 = st.columns(4)
-            mk_specs = [
-                (mk1, "accent-sky", "Total Mandya Points (All GT)", f"{tot_m:,}", f"Filtered on Map: {len(sub_df):,} pts"),
+            for col_w, acc, lbl, val, sub in [
+                (mk1, "accent-sky", "Total Mandya Points (All GT)", f"{tot_m:,}", f"Showing {len(sub_df):,} filtered points"),
                 (mk2, "accent-emerald", "Predicted Sugarcane", f"{sc_cnt:,}", f"{100.0 * sc_cnt / max(1, tot_m):.1f}% of Mandya Points"),
                 (mk3, "accent-indigo", "Non-Sugarcane / Other Crops", f"{non_sc_cnt:,}", f"{100.0 * non_sc_cnt / max(1, tot_m):.1f}% of Mandya Points"),
                 (mk4, "accent-amber", f"Mandya 20% Holdout (n={int(m_te.sum())})", f"OA {m_hold_oa * 100:.1f}%", f"Sugarcane F1: {m_hold_sc_f1:.3f}"),
-            ]
-            for col_w, acc, lbl, val, sub in mk_specs:
+            ]:
                 with col_w:
                     st.markdown(
                         f"<div class='kpi-card {acc}' style='min-height:105px;'><div class='kpi-label'>{lbl}</div><div class='kpi-value'>{val}</div><div class='kpi-sub'>{sub}</div></div>",
                         unsafe_allow_html=True,
                     )
 
-            # Area Stats + Publication Cartography below KPI cards
+            st.markdown("#### 300-DPI Publication Maps (250 m Classification + All Classified Field Points)")
+            bin_pts_png = MAPS_DIR / "mandya_binary_points_map.png"
+            mc_pts_png = MAPS_DIR / "mandya_multicrop_points_map.png"
+            p_left, p_right = st.columns(2, gap="large")
+            with p_left:
+                if bin_pts_png.exists():
+                    st.image(str(bin_pts_png), caption="Mandya Binary Sugarcane + All Classified GT Points (300 DPI)", width="stretch")
+                    st.download_button("Download Binary Points Map PNG", data=bin_pts_png.read_bytes(), file_name="mandya_binary_points_map.png", mime="image/png", width="stretch")
+            with p_right:
+                if mc_pts_png.exists():
+                    st.image(str(mc_pts_png), caption="Mandya All-Crop Multi-Class + All Classified GT Points (300 DPI)", width="stretch")
+                    st.download_button("Download All-Crop Points Map PNG", data=mc_pts_png.read_bytes(), file_name="mandya_multicrop_points_map.png", mime="image/png", width="stretch")
+
             area_csv = METRICS_DIR / "mandya_area_stats.csv"
-            png_file = MAPS_DIR / ("mandya_binary_map.png" if is_binary_view else "mandya_multicrop_map.png")
             if area_csv.exists():
                 area_df = pd.read_csv(area_csv)
-                ac1, ac2 = st.columns([1.05, 1.0], gap="large")
-                with ac1:
-                    if png_file.exists():
-                        st.image(str(png_file), caption="300-DPI Mandya Wall-to-Wall Map (250 m)", width="stretch")
-                with ac2:
-                    st.markdown("#### Mandya Area Breakdown (Taluk, Command Area & Crops)")
-                    sec_choice = st.selectbox("Filter Section", options=area_df["section"].unique().tolist(), index=0)
-                    st.dataframe(area_df[area_df["section"] == sec_choice], width="stretch", hide_index=True)
-                    dl1, dl2, dl3 = st.columns(3)
-                    dl1.download_button("Area CSV", data=area_csv.read_bytes(), file_name="mandya_area_stats.csv", mime="text/csv", width="stretch")
-                    if (MAPS_DIR / "mandya_sugarcane_binary.tif").exists():
-                        dl2.download_button("Binary GeoTIFF", data=(MAPS_DIR / "mandya_sugarcane_binary.tif").read_bytes(), file_name="mandya_sugarcane_binary.tif", mime="image/tiff", width="stretch")
-                    if (MAPS_DIR / "mandya_multicrop.tif").exists():
-                        dl3.download_button("Multi-Crop GeoTIFF", data=(MAPS_DIR / "mandya_multicrop.tif").read_bytes(), file_name="mandya_multicrop.tif", mime="image/tiff", width="stretch")
+                st.markdown("#### Mandya Area Breakdown (Taluk, Command Area & Crops)")
+                sec_choice = st.selectbox("Filter Section", options=area_df["section"].unique().tolist(), index=0)
+                st.dataframe(area_df[area_df["section"] == sec_choice], width="stretch", hide_index=True)
+                dl1, dl2, dl3 = st.columns(3)
+                dl1.download_button("Area CSV", data=area_csv.read_bytes(), file_name="mandya_area_stats.csv", mime="text/csv", width="stretch")
+                if (MAPS_DIR / "mandya_sugarcane_binary.tif").exists():
+                    dl2.download_button("Binary GeoTIFF", data=(MAPS_DIR / "mandya_sugarcane_binary.tif").read_bytes(), file_name="mandya_sugarcane_binary.tif", mime="image/tiff", width="stretch")
+                if (MAPS_DIR / "mandya_multicrop.tif").exists():
+                    dl3.download_button("Multi-Crop GeoTIFF", data=(MAPS_DIR / "mandya_multicrop.tif").read_bytes(), file_name="mandya_multicrop.tif", mime="image/tiff", width="stretch")
 
     # =========================================================================
     # TAB 3: UPLOAD GT POLYGON & BATCH LIVE PREDICT

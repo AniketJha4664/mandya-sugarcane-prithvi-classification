@@ -754,7 +754,160 @@ def render_multicrop_map(
     plt.close(fig)
 
 
+def render_points_overlay_maps(
+    bin_map: np.ndarray,
+    mc_map: np.ndarray,
+    mandya_gdf: gpd.GeoDataFrame,
+    extent: tuple[float, float, float, float],
+    area_df: pd.DataFrame,
+    le: LabelEncoder,
+    pts_path: Path,
+    bin_points_out: Path,
+    mc_points_out: Path,
+) -> None:
+    """Render 300-DPI Binary and Multi-Crop Mandya maps with all 3,971 classified GT points overlaid."""
+    if not pts_path.exists():
+        print(f"Skipping point-overlaid maps (missing {pts_path})", flush=True)
+        return
+
+    pts_df = pd.read_parquet(pts_path)
+    pts_utm = gpd.GeoDataFrame(
+        pts_df,
+        geometry=gpd.points_from_xy(pts_df["lon"], pts_df["lat"]),
+        crs="EPSG:4326",
+    ).to_crs(METRIC_CRS)
+    pts_df["utm_x"] = pts_utm.geometry.x.to_numpy()
+    pts_df["utm_y"] = pts_utm.geometry.y.to_numpy()
+
+    from sklearn.metrics import accuracy_score, f1_score
+
+    te_mask = pts_df["split"] == "test_20pct"
+    n_te = int(te_mask.sum())
+    te_oa = accuracy_score(pts_df.loc[te_mask, "true_crop"], pts_df.loc[te_mask, "predicted_crop"]) if n_te else 0.0
+    te_sc_f1 = f1_score(pts_df.loc[te_mask, "is_sugarcane_true"], pts_df.loc[te_mask, "is_sugarcane_pred"], zero_division=0) if n_te else 0.0
+    sc_tot = int((pts_df["is_sugarcane_pred"] == 1).sum())
+    ns_tot = len(pts_df) - sc_tot
+
+    def _hex_to_rgba(hx: str, alpha: float = 1.0) -> list[float]:
+        hx = hx.lstrip("#")
+        return [int(hx[i : i + 2], 16) / 255.0 for i in (0, 2, 4)] + [alpha]
+
+    # ------------------------------------------------------------------
+    # 1. Binary Sugarcane Raster + All Mandya Classified Points
+    # ------------------------------------------------------------------
+    plt.rcParams.update({"figure.facecolor": "white", "axes.facecolor": "white", "savefig.facecolor": "white"})
+    fig, ax = plt.subplots(figsize=(10.8, 9.2))
+    rgba_b = np.ones((bin_map.shape[0], bin_map.shape[1], 4), dtype=np.float32)
+    rgba_b[..., :3] = 0.97
+    rgba_b[bin_map == 0] = [0.80, 0.93, 0.85, 0.70]  # soft sage cropland raster
+    rgba_b[bin_map == 1] = [0.99, 0.76, 0.76, 0.80]  # soft coral sugarcane raster
+    ax.imshow(rgba_b, extent=extent, origin="upper", interpolation="nearest", zorder=2)
+
+    ns_pts = pts_df[pts_df["is_sugarcane_pred"] == 0]
+    sc_tr = pts_df[(pts_df["is_sugarcane_pred"] == 1) & (pts_df["split"] != "test_20pct")]
+    sc_te = pts_df[(pts_df["is_sugarcane_pred"] == 1) & (pts_df["split"] == "test_20pct")]
+    ns_te = pts_df[(pts_df["is_sugarcane_pred"] == 0) & (pts_df["split"] == "test_20pct")]
+
+    ax.scatter(ns_pts["utm_x"], ns_pts["utm_y"], s=8, c="#6366F1", alpha=0.55, edgecolors="none", zorder=4)
+    ax.scatter(ns_te["utm_x"], ns_te["utm_y"], s=14, c="#4338CA", alpha=0.80, edgecolors="#FBBF24", linewidths=0.45, zorder=5)
+    ax.scatter(sc_tr["utm_x"], sc_tr["utm_y"], s=16, c="#059669", alpha=0.88, edgecolors="#FFFFFF", linewidths=0.35, zorder=6)
+    ax.scatter(sc_te["utm_x"], sc_te["utm_y"], s=24, c="#10B981", marker="D", alpha=0.95, edgecolors="#0F172A", linewidths=0.55, zorder=7)
+
+    mandya_gdf.boundary.plot(ax=ax, edgecolor="#111827", linewidth=1.7, zorder=8)
+    _add_cartographic_elements(ax, mandya_gdf.total_bounds, extent)
+
+    b_sub = area_df[area_df["section"] == "binary_summary"].set_index("category")
+    sc_ha = b_sub.loc["Sugarcane (Binary)", "area_ha"]
+    sc_pct = b_sub.loc["Sugarcane (Binary)", "share_pct"]
+    ns_ha = b_sub.loc["Non-Sugarcane Ag (Binary)", "area_ha"]
+    ns_pct = b_sub.loc["Non-Sugarcane Ag (Binary)", "share_pct"]
+
+    from matplotlib.lines import Line2D
+    handles_b = [
+        mpatches.Patch(color="#FCA5A5", label=f"Raster: Sugarcane ({sc_ha:,.0f} ha | {sc_pct:.1f}%)"),
+        mpatches.Patch(color="#BBF7D0", label=f"Raster: Other Ag ({ns_ha:,.0f} ha | {ns_pct:.1f}%)"),
+        Line2D([0], [0], marker="o", color="w", markerfacecolor="#059669", markersize=7, label=f"Points: Sugarcane Train (n={len(sc_tr):,})"),
+        Line2D([0], [0], marker="D", color="w", markerfacecolor="#10B981", markeredgecolor="#0F172A", markersize=6.5, label=f"Points: Sugarcane 20% Holdout (n={len(sc_te):,})"),
+        Line2D([0], [0], marker="o", color="w", markerfacecolor="#6366F1", markersize=6.5, label=f"Points: Non-Sugarcane All (n={ns_tot:,})"),
+        Line2D([0], [0], marker="o", color="w", markerfacecolor="#4338CA", markeredgecolor="#FBBF24", markersize=6.5, label=f"Points: Non-Sugarcane 20% Holdout (n={len(ns_te):,})"),
+    ]
+    ax.legend(handles=handles_b, loc="upper left", fontsize=8.0, frameon=True, facecolor="white", edgecolor="#D1D5DB", title="Mandya Binary Raster + GT Points", title_fontsize=9.0)
+
+    inset_b = (
+        f"Points Plotted: {len(pts_df):,} (Prithvi+S1+S2)\n"
+        f"Sugarcane Points: {sc_tot:,} ({100*sc_tot/len(pts_df):.1f}%)\n"
+        f"Mandya 20% Holdout (n={n_te})\n"
+        f"  Sugarcane F1: {te_sc_f1:.3f}\n"
+        f"  24-Class OA:  {te_oa:.3f}"
+    )
+    ax.text(0.02, 0.13, inset_b, transform=ax.transAxes, fontsize=8.2, family="monospace", va="bottom", bbox={"boxstyle": "round,pad=0.4", "facecolor": "white", "edgecolor": "#9CA3AF", "alpha": 0.95}, zorder=15)
+    ax.set_title("Mandya District — Sugarcane Distribution & All Classified Points (250 m + Field Polygons)", fontsize=12.5, fontweight="bold", pad=10)
+    fig.tight_layout()
+    fig.savefig(bin_points_out, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+    # ------------------------------------------------------------------
+    # 2. All-Crop (Multi-Class) Raster + All Mandya Classified Points
+    # ------------------------------------------------------------------
+    fig, ax = plt.subplots(figsize=(12.2, 9.2))
+    rgba_m = np.ones((mc_map.shape[0], mc_map.shape[1], 4), dtype=np.float32)
+    rgba_m[..., :3] = 0.97
+    for cls_idx, cname in enumerate(le.classes_):
+        mask = mc_map == cls_idx
+        if mask.any():
+            rgba_m[mask] = _hex_to_rgba(CROP_PALETTE.get(cname, "#6B7280"), alpha=0.52)
+    ax.imshow(rgba_m, extent=extent, origin="upper", interpolation="nearest", zorder=2)
+
+    pt_counts = pts_df["predicted_crop"].value_counts()
+    for cname in pt_counts.index.tolist():
+        c_sub = pts_df[pts_df["predicted_crop"] == cname]
+        col = CROP_PALETTE.get(cname, "#6B7280")
+        sz = 16 if cname == "Sugarcane" else 11
+        zord = 7 if cname == "Sugarcane" else 5
+        ax.scatter(c_sub["utm_x"], c_sub["utm_y"], s=sz, c=col, alpha=0.88, edgecolors="#0F172A", linewidths=0.25, zorder=zord)
+
+    mandya_gdf.boundary.plot(ax=ax, edgecolor="#111827", linewidth=1.7, zorder=8)
+    _add_cartographic_elements(ax, mandya_gdf.total_bounds, extent)
+
+    mc_sub = area_df[area_df["section"] == "multicrop_overall"].set_index("category")
+    legend_crops = sorted(set(pt_counts.index.tolist()) | set(mc_sub.index.tolist()), key=lambda c: float(mc_sub.loc[c, "area_ha"]) if c in mc_sub.index else 0.0, reverse=True)
+    patches_m = []
+    for cname in legend_crops:
+        ha = float(mc_sub.loc[cname, "area_ha"]) if cname in mc_sub.index else 0.0
+        sh = float(mc_sub.loc[cname, "share_pct"]) if cname in mc_sub.index else 0.0
+        n_pt = int(pt_counts.get(cname, 0))
+        if ha == 0.0 and n_pt == 0:
+            continue
+        patches_m.append(
+            mpatches.Patch(
+                color=CROP_PALETTE.get(cname, "#6B7280"),
+                label=f"{cname}: {ha:,.0f} ha ({sh:.1f}%) | pts={n_pt:,}",
+            )
+        )
+    ax.legend(handles=patches_m, loc="center left", bbox_to_anchor=(1.02, 0.56), fontsize=8.0, frameon=True, facecolor="white", edgecolor="#D1D5DB", title="Crop Class (Raster Area | Field Pts)", title_fontsize=9.0)
+
+    inset_m = (
+        f"Mandya Classified Points: {len(pts_df):,}\n"
+        f"Holdout 20% GT (n={n_te})\n"
+        f"  24-Class OA:  {te_oa:.3f}\n"
+        f"  Sugarcane F1: {te_sc_f1:.3f}\n"
+        f"Base: 250m S1+S2 Raster"
+    )
+    ax.text(1.02, 0.04, inset_m, transform=ax.transAxes, fontsize=8.2, family="monospace", va="bottom", bbox={"boxstyle": "round,pad=0.4", "facecolor": "white", "edgecolor": "#9CA3AF"}, zorder=15)
+    ax.set_title("Mandya District — All-Crop Classification & Field Points Map (Jun 2025 – May 2026)", fontsize=12.5, fontweight="bold", pad=10)
+    fig.tight_layout()
+    fig.savefig(mc_points_out, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Saved point-overlaid maps: {bin_points_out.name}, {mc_points_out.name}", flush=True)
+
+
 def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Generate Mandya classification GeoTIFFs, area stats & 300-DPI maps.")
+    parser.add_argument("--from-existing-tifs", action="store_true", help="Reuse existing mandya_*.tif rasters to render point maps cleanly without re-fetching GEE.")
+    args = parser.parse_args()
+
     t_start = time.perf_counter()
     MAPS_DIR.mkdir(parents=True, exist_ok=True)
     METRICS_DIR.mkdir(parents=True, exist_ok=True)
@@ -764,6 +917,36 @@ def main() -> None:
     mandya_gdf = dist_gdf[dist_gdf["KGISDist_1"] == "Mandya"].copy()
     mandya_wgs = mandya_gdf.to_crs("EPSG:4326").geometry.iloc[0]
     mandya_utm = mandya_gdf.geometry.iloc[0]
+
+    bin_tif = MAPS_DIR / "mandya_sugarcane_binary.tif"
+    mc_tif = MAPS_DIR / "mandya_multicrop.tif"
+    area_csv = METRICS_DIR / "mandya_area_stats.csv"
+
+    if args.from_existing_tifs and bin_tif.exists() and mc_tif.exists() and area_csv.exists():
+        import json
+
+        with rasterio.open(bin_tif) as src_b:
+            bin_filtered = src_b.read(1)
+            b_bounds = src_b.bounds
+            extent = (b_bounds.left, b_bounds.right, b_bounds.bottom, b_bounds.top)
+        with rasterio.open(mc_tif) as src_m:
+            mc_filtered = src_m.read(1)
+        area_df = pd.read_csv(area_csv)
+        le = LabelEncoder()
+        bmeta = json.loads((PROJECT_ROOT / "outputs" / "models" / "live_bundle" / "label_encoder.json").read_text(encoding="utf-8"))
+        le.classes_ = np.array(bmeta["classes"])
+        render_points_overlay_maps(
+            bin_filtered,
+            mc_filtered,
+            mandya_gdf,
+            extent,
+            area_df,
+            le,
+            METRICS_DIR / "mandya_points_predictions.parquet",
+            MAPS_DIR / "mandya_binary_points_map.png",
+            MAPS_DIR / "mandya_multicrop_points_map.png",
+        )
+        return
 
     crop_mask_gdf = gpd.read_file(RAW_DIR / "Agriculture Crop Mask" / "Mandya.shp").to_crs(METRIC_CRS)
     print(f"Loaded Mandya boundary + Crop Mask ({len(crop_mask_gdf)} polygons)", flush=True)
@@ -818,11 +1001,22 @@ def main() -> None:
     area_df.to_csv(area_csv, index=False)
     print(f"Saved area stats ({len(area_df)} rows): {area_csv}", flush=True)
 
-    # 7. Render 300-DPI publication maps
+    # 7. Render 300-DPI publication maps (raster + raster+points)
     bin_png = MAPS_DIR / "mandya_binary_map.png"
     mc_png = MAPS_DIR / "mandya_multicrop_map.png"
     render_binary_map(bin_filtered, mandya_gdf, extent, cv_stats, area_df, bin_png)
     render_multicrop_map(mc_filtered, mandya_gdf, extent, cv_stats, area_df, le, mc_png)
+    render_points_overlay_maps(
+        bin_filtered,
+        mc_filtered,
+        mandya_gdf,
+        extent,
+        area_df,
+        le,
+        METRICS_DIR / "mandya_points_predictions.parquet",
+        MAPS_DIR / "mandya_binary_points_map.png",
+        MAPS_DIR / "mandya_multicrop_points_map.png",
+    )
     print(f"Saved 300-DPI maps: {bin_png.name}, {mc_png.name} (total {time.perf_counter() - t_start:.1f}s)", flush=True)
     print("\n=== MANDYA AREA STATS ===")
     print(area_df.to_string(index=False))

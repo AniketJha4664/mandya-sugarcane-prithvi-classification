@@ -602,9 +602,9 @@ class LiveCropPredictor:
                 emb_head_m = self._get_sklearn_model("prithvi_emb_head_multiclass.joblib")
                 p_bin_emb = emb_head_b.predict_proba(emb_pca_mc)[:, 1]
                 p_mc_emb = emb_head_m.predict_proba(emb_pca_mc)
-                # Calibrated late probability fusion with Prithvi-EO-2.0-600M-TL
-                p_bin = 0.65 * p_bin_seq + 0.35 * p_bin_emb
-                p_mc = 0.65 * p_mc_seq + 0.35 * p_mc_emb
+                # Balanced 0.50 / 0.50 fusion with Prithvi-EO-2.0-600M-TL
+                p_bin = 0.50 * p_bin_seq + 0.50 * p_bin_emb
+                p_mc = 0.50 * p_mc_seq + 0.50 * p_mc_emb
                 thresh_bin = 0.50
                 badge = f"{model_name} + Prithvi-EO-2.0-600M-TL"
             else:
@@ -619,21 +619,19 @@ class LiveCropPredictor:
         p_mc = np.where(row_sums > 0, p_mc / np.maximum(row_sums, 1e-12), 1.0 / self.n_classes)
         return p_bin, p_mc, thresh_bin, badge, tw_dists
 
-    def predict_geometry(
+    def fetch_features_for_geometry(
         self,
         geom_wgs84: Any,
         start_date: str = DEFAULT_START_DATE,
         end_date: str = DEFAULT_END_DATE,
-        use_prithvi: bool = True,
-        model_name: str = "Ensemble (LightGBM + XGBoost)",
+        fetch_prithvi: bool = True,
         progress_callback: Any | None = None,
     ) -> dict[str, Any]:
-        """Run end-to-end live GEE + ML/DL/Prithvi prediction for any WGS84 Shapely geometry."""
+        """Fetch and smooth S1/S2 features + optional Prithvi-600M embedding once for caching."""
         def _notify(msg: str) -> None:
             if progress_callback is not None:
                 progress_callback(msg)
 
-        t0 = time.perf_counter()
         _notify("Connecting to Google Earth Engine High-Volume Endpoint...")
         self._ensure_gee()
 
@@ -658,7 +656,7 @@ class LiveCropPredictor:
 
         _notify(
             "Fetching live Sentinel-1 (RVI, BR) + Sentinel-2 (NDVI, EVI, SAVI)"
-            + (" + 6-band Prithvi chip from GEE..." if use_prithvi else " from GEE...")
+            + (" + 6-band Prithvi chip from GEE..." if fetch_prithvi else " from GEE...")
         )
         raw_vals: dict[str, list[float | None]] = {}
         chip_data = None
@@ -673,7 +671,7 @@ class LiveCropPredictor:
             fut_s2 = ex.submit(_timed_call, self._fetch_s2_single, ee_geom, roi_bounds, windows, reduce_scale)
             fut_chip = (
                 ex.submit(_timed_call, self._fetch_prithvi_chip_live, float(cx_utm), float(cy_utm), lat, lon, start_date, end_date)
-                if use_prithvi
+                if fetch_prithvi
                 else None
             )
             s1_res, t_s1 = fut_s1.result()
@@ -684,21 +682,78 @@ class LiveCropPredictor:
             if fut_chip is not None:
                 chip_data, t_chip_sec = fut_chip.result()
 
-        t_inf_0 = time.perf_counter()
         curves, stats, valid_counts = _smooth_single_timeseries(raw_vals, windows)
         X_ts = np.array([[stats[col] for col in self.ts_feature_cols]], dtype=np.float32)
         X_seq = np.stack([curves[idx] for idx in ALL_INDICES], axis=-1)[None, :, :].astype(np.float32)
 
         emb = None
-        if use_prithvi and chip_data is not None:
-            _notify(f"Extracting CUDA FP16 Prithvi-EO-2.0-600M embeddings & running {model_name}...")
+        t_emb_sec = 0.0
+        if fetch_prithvi and chip_data is not None:
+            t_e0 = time.perf_counter()
+            _notify("Extracting CUDA FP16 Prithvi-EO-2.0-600M-TL embeddings...")
             chips, t_coords, l_coords = chip_data
             emb = self._compute_prithvi_embeddings(chips, t_coords, l_coords)
-        else:
-            _notify(f"Running {model_name} (S1 + S2)...")
+            t_emb_sec = time.perf_counter() - t_e0
 
+        ts_payload = {
+            "dates": [w[5] for w in windows],
+            "elapsed_days": [round(float(w[4]), 1) for w in windows],
+            "NDVI": [round(float(v), 4) for v in curves["NDVI"]],
+            "EVI": [round(float(v), 4) for v in curves["EVI"]],
+            "SAVI": [round(float(v), 4) for v in curves["SAVI"]],
+            "RVI": [round(float(v), 4) for v in curves["RVI"]],
+            "BR": [round(float(v), 4) for v in curves["BR"]],
+            "raw_valid_steps": valid_counts,
+        }
+
+        return {
+            "X_ts": X_ts,
+            "X_seq": X_seq,
+            "emb": emb,
+            "ts_payload": ts_payload,
+            "location": {"lat": round(lat, 6), "lon": round(lon, 6), "utm_x": round(float(cx_utm), 2), "utm_y": round(float(cy_utm), 2)},
+            "date_range": {"start_date": start_date, "end_date": end_date},
+            "t_s1s2_sec": round(float(t_s1s2_sec), 2),
+            "t_chip_sec": round(float(t_chip_sec + t_emb_sec), 2),
+        }
+
+    def ensure_prithvi_in_features(
+        self, feat_bundle: dict[str, Any], progress_callback: Any | None = None
+    ) -> dict[str, Any]:
+        """Populate Prithvi embedding on an existing S1+S2 feature bundle if missing."""
+        if feat_bundle.get("emb") is not None:
+            return feat_bundle
+        if progress_callback is not None:
+            progress_callback("Fetching 6-band Prithvi chip & computing CUDA embeddings...")
+        self._ensure_gee()
+        loc = feat_bundle["location"]
+        dr = feat_bundle["date_range"]
+        t0 = time.perf_counter()
+        chips, t_coords, l_coords = self._fetch_prithvi_chip_live(
+            float(loc["utm_x"]), float(loc["utm_y"]), float(loc["lat"]), float(loc["lon"]),
+            dr["start_date"], dr["end_date"],
+        )
+        emb = self._compute_prithvi_embeddings(chips, t_coords, l_coords)
+        updated = dict(feat_bundle)
+        updated["emb"] = emb
+        updated["t_chip_sec"] = round(time.perf_counter() - t0, 2)
+        return updated
+
+    def predict_from_features(
+        self,
+        feat_bundle: dict[str, Any],
+        model_name: str = "Ensemble (LightGBM + XGBoost)",
+        use_prithvi: bool = True,
+        total_elapsed_override: float | None = None,
+    ) -> dict[str, Any]:
+        """Run fast (<0.1s) local prediction from cached S1/S2 (+ Prithvi) feature bundle."""
+        t_inf_0 = time.perf_counter()
         p_bin_arr, p_mc_arr, thresh_bin, mode_badge, tw_dists_mat = self._predict_batch_arrays(
-            X_ts, X_seq, emb, model_name=model_name, use_prithvi=use_prithvi
+            feat_bundle["X_ts"],
+            feat_bundle["X_seq"],
+            feat_bundle.get("emb"),
+            model_name=model_name,
+            use_prithvi=use_prithvi,
         )
         p_bin = float(p_bin_arr[0])
         p_mc = p_mc_arr[0]
@@ -714,17 +769,9 @@ class LiveCropPredictor:
         top3 = [{"crop": self.classes[int(i)], "probability": round(float(p_mc[int(i)]), 4)} for i in order[:3]]
         pred_crop = self.classes[int(order[0])]
         t_inf_sec = time.perf_counter() - t_inf_0
-
-        ts_payload = {
-            "dates": [w[5] for w in windows],
-            "elapsed_days": [round(float(w[4]), 1) for w in windows],
-            "NDVI": [round(float(v), 4) for v in curves["NDVI"]],
-            "EVI": [round(float(v), 4) for v in curves["EVI"]],
-            "SAVI": [round(float(v), 4) for v in curves["SAVI"]],
-            "RVI": [round(float(v), 4) for v in curves["RVI"]],
-            "BR": [round(float(v), 4) for v in curves["BR"]],
-            "raw_valid_steps": valid_counts,
-        }
+        t_s1s2 = float(feat_bundle.get("t_s1s2_sec", 0.0))
+        t_chip = float(feat_bundle.get("t_chip_sec", 0.0)) if use_prithvi else 0.0
+        tot_sec = round(total_elapsed_override, 2) if total_elapsed_override is not None else round(t_inf_sec, 3)
 
         return {
             "predicted_crop": pred_crop,
@@ -732,11 +779,11 @@ class LiveCropPredictor:
             "top3_crops": top3,
             "mode_used": mode_badge,
             "model_name": model_name,
-            "timeseries": ts_payload,
+            "timeseries": feat_bundle["ts_payload"],
             "latency_sec": {
-                "total": round(time.perf_counter() - t0, 2),
-                "gee_s1_s2": round(t_s1s2_sec, 2),
-                "gee_prithvi_chip": round(t_chip_sec, 2),
+                "total": tot_sec,
+                "gee_s1_s2": round(t_s1s2, 2),
+                "gee_prithvi_chip": round(t_chip, 2),
                 "inference": round(t_inf_sec, 3),
             },
             "mode": mode_badge,
@@ -748,10 +795,58 @@ class LiveCropPredictor:
             "all_class_probabilities": {c: round(float(p_mc[i]), 5) for i, c in enumerate(self.classes)},
             "twdtw_nearest_crop": twdtw_top3[0]["crop"],
             "twdtw_top3": twdtw_top3,
-            "phenology_series": ts_payload,
-            "location": {"lat": round(lat, 6), "lon": round(lon, 6), "utm_x": round(float(cx_utm), 2), "utm_y": round(float(cy_utm), 2)},
-            "date_range": {"start_date": start_date, "end_date": end_date},
+            "phenology_series": feat_bundle["ts_payload"],
+            "location": feat_bundle["location"],
+            "date_range": feat_bundle["date_range"],
         }
+
+    def compare_all_models_from_features(
+        self, feat_bundle: dict[str, Any], use_prithvi: bool = True
+    ) -> list[dict[str, Any]]:
+        """Score ALL 10 models on cached satellite features (<0.5s total) for side-by-side comparison."""
+        rows: list[dict[str, Any]] = []
+        for mname in SUPPORTED_MODELS:
+            res = self.predict_from_features(feat_bundle, model_name=mname, use_prithvi=use_prithvi)
+            t3 = res["top3_crops"]
+            rows.append(
+                {
+                    "Model": mname,
+                    "Pipeline": res["mode_used"],
+                    "Predicted Crop": res["predicted_crop"],
+                    "Sugarcane %": round(res["sugarcane_prob"] * 100.0, 2),
+                    "Binary Decision": "Sugarcane" if res["is_sugarcane_binary"] else "Non-Sugarcane",
+                    "Top-1 Conf %": round(t3[0]["probability"] * 100.0, 1),
+                    "2nd Best Crop": f"{t3[1]['crop']} ({t3[1]['probability'] * 100:.1f}%)" if len(t3) > 1 else "",
+                }
+            )
+        return rows
+
+    def predict_geometry(
+        self,
+        geom_wgs84: Any,
+        start_date: str = DEFAULT_START_DATE,
+        end_date: str = DEFAULT_END_DATE,
+        use_prithvi: bool = True,
+        model_name: str = "Ensemble (LightGBM + XGBoost)",
+        progress_callback: Any | None = None,
+    ) -> dict[str, Any]:
+        """Run end-to-end live GEE + ML/DL/Prithvi prediction for any WGS84 Shapely geometry."""
+        t0 = time.perf_counter()
+        feat_bundle = self.fetch_features_for_geometry(
+            geom_wgs84,
+            start_date=start_date,
+            end_date=end_date,
+            fetch_prithvi=use_prithvi,
+            progress_callback=progress_callback,
+        )
+        if progress_callback is not None:
+            progress_callback(f"Running {model_name}" + (" + Prithvi-EO-2.0-600M-TL..." if use_prithvi else " (S1 + S2)..."))
+        return self.predict_from_features(
+            feat_bundle,
+            model_name=model_name,
+            use_prithvi=use_prithvi,
+            total_elapsed_override=time.perf_counter() - t0,
+        )
 
     def predict_gdf(
         self,
