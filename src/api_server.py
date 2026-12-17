@@ -49,7 +49,11 @@ class PredictRequest(BaseModel):
     end_date: str = Field(default=live_mod.DEFAULT_END_DATE, description="End date YYYY-MM-DD")
     use_prithvi: bool = Field(
         default=True,
-        description="If true, fetch 32x32 6-band HLS chips and run Prithvi-EO-2.0-600M fusion; if false, run Fast S1+S2 LightGBM+L-TAE fallback.",
+        description="If true, fetch 32x32 6-band HLS chips and fuse Prithvi-EO-2.0-600M; if false, run S1+S2 only.",
+    )
+    model_name: str = Field(
+        default="Ensemble (LightGBM + XGBoost)",
+        description="Model name from supported 10-model catalog.",
     )
 
 
@@ -62,6 +66,7 @@ def health_check() -> dict[str, Any]:
         "device": str(predictor.device),
         "n_classes": predictor.n_classes,
         "classes": predictor.classes,
+        "supported_models": live_mod.SUPPORTED_MODELS,
         "n_train_80pct": predictor.meta.get("n_train_80pct"),
         "n_test_20pct": predictor.meta.get("n_test_20pct"),
     }
@@ -78,6 +83,7 @@ def predict(req: PredictRequest) -> dict[str, Any]:
                 start_date=req.start_date,
                 end_date=req.end_date,
                 use_prithvi=req.use_prithvi,
+                model_name=req.model_name,
             )
         if req.bbox is not None:
             if len(req.bbox) != 4:
@@ -90,6 +96,7 @@ def predict(req: PredictRequest) -> dict[str, Any]:
                 start_date=req.start_date,
                 end_date=req.end_date,
                 use_prithvi=req.use_prithvi,
+                model_name=req.model_name,
             )
         if req.lat is not None and req.lon is not None:
             return predictor.predict_point(
@@ -98,6 +105,7 @@ def predict(req: PredictRequest) -> dict[str, Any]:
                 start_date=req.start_date,
                 end_date=req.end_date,
                 use_prithvi=req.use_prithvi,
+                model_name=req.model_name,
             )
         raise HTTPException(status_code=422, detail="Provide either (lat, lon), bbox, or geojson.")
     except HTTPException:

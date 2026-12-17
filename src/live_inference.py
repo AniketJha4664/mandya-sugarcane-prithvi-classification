@@ -1,18 +1,21 @@
-"""Live GEE + Prithvi-EO-2.0-600M Inference Engine for Mandya & Karnataka Crops.
+"""Live GEE + Prithvi-EO-2.0-600M Inference Engine (10 Selectable Models & Batch Polygon Upload).
 
-Supports live predictions for any:
-  - (lat, lon) coordinate (buffered to a smallholder field patch)
-  - Polygon GeoJSON/shapefile geometry or bounding box
-  - Custom [start_date, end_date] date window (default 2025-06-01 to 2026-06-01)
+Supports live predictions for:
+  - Single point (lat, lon)
+  - Polygon GeoJSON / bounding box
+  - Uploaded vector files (.geojson, .json, .gpkg, .kml, zipped .shp) up to 100 polygons
 
-Two inference modes:
-  1. Full Prithvi Mode (`use_prithvi=True`):
-     Fetches 24-step S1 (RVI, BR) + S2 (NDVI, EVI, SAVI) time series AND 6-timestamp
-     32x32 6-band Sentinel-2 HLS chips from GEE High-Volume Endpoint, runs local CUDA
-     FP16 Prithvi-EO-2.0-600M-TL + PCA fusion + LightGBM & XGBoost ensemble.
-  2. Fast S1+S2 Mode (`use_prithvi=False`):
-     Fetches S1 + S2 time series only and runs our 80%-trained LightGBM + L-TAE
-     ensemble (and TWDTW nearest-template reference) with zero GPU chip download.
+10 Selectable Models (each working seamlessly with Prithvi Fusion ON or OFF):
+  1. Ensemble (LightGBM + XGBoost)
+  2. LightGBM
+  3. XGBoost
+  4. RBF-SVM
+  5. TempCNN (1D-CNN)
+  6. 1D-ResNet
+  7. InceptionTime
+  8. L-TAE (Temporal Attention)
+  9. BiGRU + Attention
+  10. TWDTW (Time-Weighted DTW)
 """
 
 from __future__ import annotations
@@ -20,9 +23,9 @@ from __future__ import annotations
 import importlib
 import json
 import sys
-import tempfile
 import threading
 import time
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
@@ -39,12 +42,15 @@ from pyproj import Transformer
 from scipy.signal import savgol_filter
 from shapely import force_2d
 from shapely.geometry import Point, box, mapping, shape
+from shapely.ops import transform as shp_transform
+from sklearn.metrics import accuracy_score, f1_score
 
 SRC_DIR = Path(__file__).resolve().parent
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 gee_common = importlib.import_module("gee_common")
+harmonize_mod = importlib.import_module("01_harmonize_gt")
 s1s2_mod = importlib.import_module("02_gee_extract_s1_s2")
 chips_mod = importlib.import_module("02b_gee_extract_prithvi_chips")
 prithvi_mod = importlib.import_module("03_extract_prithvi_embeddings")
@@ -60,6 +66,27 @@ S2_INDICES = ["NDVI", "EVI", "SAVI"]
 N_STEPS = 24
 DEFAULT_START_DATE = "2025-06-01"
 DEFAULT_END_DATE = "2026-06-01"
+
+SUPPORTED_MODELS = [
+    "Ensemble (LightGBM + XGBoost)",
+    "LightGBM",
+    "XGBoost",
+    "RBF-SVM",
+    "TempCNN (1D-CNN)",
+    "1D-ResNet",
+    "InceptionTime",
+    "L-TAE (Temporal Attention)",
+    "BiGRU + Attention",
+    "TWDTW (Time-Weighted DTW)",
+]
+
+DL_NAME_MAP = {
+    "TempCNN (1D-CNN)": "tempcnn",
+    "1D-ResNet": "resnet1d",
+    "InceptionTime": "inceptiontime",
+    "L-TAE (Temporal Attention)": "ltae",
+    "BiGRU + Attention": "bigru_attn",
+}
 
 
 def build_dynamic_24_windows(start_date_str: str, end_date_str: str) -> list[tuple[int, str, str, int, float, str]]:
@@ -116,13 +143,7 @@ def _smooth_single_timeseries(
     stats: dict[str, float] = {}
     valid_counts: dict[str, int] = {}
 
-    default_baselines = {
-        "RVI": 0.45,
-        "BR": 0.22,
-        "NDVI": 0.35,
-        "EVI": 0.25,
-        "SAVI": 0.25,
-    }
+    default_baselines = {"RVI": 0.45, "BR": 0.22, "NDVI": 0.35, "EVI": 0.25, "SAVI": 0.25}
 
     for idx_name in ALL_INDICES:
         arr = np.array([np.nan if v is None else float(v) for v in raw_vals[idx_name]], dtype=np.float64)
@@ -145,25 +166,62 @@ def _smooth_single_timeseries(
 
         vmin = float(smoothed.min())
         vmax = float(smoothed.max())
-        vmean = float(smoothed.mean())
-        vstd = float(smoothed.std(ddof=0))
-        vamp = vmax - vmin
-        vauc = float(np.trapezoid(smoothed, x=mid_days))
-        peak_doy = float(mid_doys[int(np.argmax(smoothed))])
-
         stats[f"{idx_name}_min"] = vmin
         stats[f"{idx_name}_max"] = vmax
-        stats[f"{idx_name}_mean"] = vmean
-        stats[f"{idx_name}_std"] = vstd
-        stats[f"{idx_name}_amplitude"] = vamp
-        stats[f"{idx_name}_auc"] = vauc
-        stats[f"{idx_name}_peak_doy"] = peak_doy
+        stats[f"{idx_name}_mean"] = float(smoothed.mean())
+        stats[f"{idx_name}_std"] = float(smoothed.std(ddof=0))
+        stats[f"{idx_name}_amplitude"] = vmax - vmin
+        stats[f"{idx_name}_auc"] = float(np.trapezoid(smoothed, x=mid_days))
+        stats[f"{idx_name}_peak_doy"] = float(mid_doys[int(np.argmax(smoothed))])
 
     return curves, stats, valid_counts
 
 
+def load_uploaded_vector_gdf(file_path: Path) -> gpd.GeoDataFrame:
+    """Load .geojson / .json / .gpkg / .kml / zipped .shp into clean WGS84 2D GeoDataFrame."""
+    suffix = file_path.suffix.lower()
+    if suffix == ".zip":
+        extract_dir = file_path.parent / "_unzipped"
+        extract_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(file_path, "r") as zf:
+            zf.extractall(extract_dir)
+        shps = list(extract_dir.rglob("*.shp"))
+        if not shps:
+            raise ValueError("Uploaded ZIP contains no .shp shapefile.")
+        gdf = gpd.read_file(shps[0])
+    elif suffix == ".kml":
+        gdf = gpd.read_file(file_path, driver="KML")
+    else:
+        gdf = gpd.read_file(file_path)
+
+    if gdf.empty:
+        raise ValueError("Uploaded vector file contains 0 features.")
+    if gdf.crs is None:
+        gdf = gdf.set_crs("EPSG:4326")
+    elif gdf.crs.to_epsg() != 4326:
+        gdf = gdf.to_crs("EPSG:4326")
+
+    gdf = gdf[gdf.geometry.notna() & (~gdf.geometry.is_empty)].copy().reset_index(drop=True)
+    gdf["geometry"] = gdf["geometry"].apply(lambda g: force_2d(g.make_valid() if not g.is_valid else g))
+    for col in gdf.columns:
+        if col != "geometry" and (pd.api.types.is_datetime64_any_dtype(gdf[col]) or gdf[col].dtype == object):
+            # Convert pandas Timestamp / date values to ISO strings so .to_json() never fails
+            if any(isinstance(v, (pd.Timestamp,)) for v in gdf[col].dropna().head(5)):
+                gdf[col] = gdf[col].astype(str)
+    return gdf
+
+
+def detect_gt_label_column(gdf: gpd.GeoDataFrame) -> str | None:
+    """Detect optional existing ground-truth crop column in an uploaded polygon file."""
+    candidates = ("Crop_Name1", "Crop_Name", "Crop_name", "CropName", "cropName", "Name", "crop_label", "true_crop", "crop")
+    for col in candidates:
+        if col in gdf.columns and gdf[col].notna().any():
+            return col
+    return None
+
+
 class LiveCropPredictor:
-    """Thread-safe production inference engine for live GEE + Prithvi-600M crop classification."""
+    """Thread-safe production inference engine across all 10 models & Prithvi-EO-2.0-600M fusion."""
 
     def __init__(self, bundle_dir: Path = BUNDLE_DIR) -> None:
         self.bundle_dir = bundle_dir
@@ -184,22 +242,9 @@ class LiveCropPredictor:
         self.ts_feature_cols: list[str] = list(self.meta["ts_feature_cols"])
         self.elapsed_days = np.array(self.meta["elapsed_days"], dtype=np.float32)
 
-        # Load Fast S1+S2 Bundle (LightGBM + L-TAE + TWDTW reference)
-        self.s1s2_lgb_bin = joblib.load(bundle_dir / "s1s2_lgb_binary.joblib")
-        self.s1s2_lgb_mc = joblib.load(bundle_dir / "s1s2_lgb_multiclass.joblib")
-        self.s1s2_lgb_bin.set_params(n_jobs=1)
-        self.s1s2_lgb_mc.set_params(n_jobs=1)
         seq_sc = np.load(bundle_dir / "s1s2_seq_scaler.npz")
         self.seq_mean = seq_sc["mean"].astype(np.float32)
         self.seq_std = seq_sc["std"].astype(np.float32)
-
-        self.ltae_bin = dl_mod.LTAENet(in_channels=5, n_classes=2, elapsed_days=self.elapsed_days).to(self.device)
-        self.ltae_bin.load_state_dict(torch.load(bundle_dir / "s1s2_ltae_binary.pt", map_location=self.device))
-        self.ltae_bin.eval()
-
-        self.ltae_mc = dl_mod.LTAENet(in_channels=5, n_classes=self.n_classes, elapsed_days=self.elapsed_days).to(self.device)
-        self.ltae_mc.load_state_dict(torch.load(bundle_dir / "s1s2_ltae_multiclass.pt", map_location=self.device))
-        self.ltae_mc.eval()
 
         tw = np.load(bundle_dir / "twdtw_reference.npz")
         self.tw_mean = tw["mean"].astype(np.float64)
@@ -207,24 +252,56 @@ class LiveCropPredictor:
         self.tw_templates = tw["templates"].astype(np.float64)
         self.tw_alpha = float(tw["alpha"])
         self.tw_beta = float(tw["beta"])
+        self.tw_tau_bin = float(tw["tau_bin"])
         self.tw_tau_mc = float(tw["tau_mc"])
         self.tw_weights = tw_mod.compute_logistic_time_weights(self.elapsed_days.astype(np.float64), self.tw_alpha, self.tw_beta)
 
-        # Load Full Prithvi+S1+S2 Bundle (PCA + XGBoost + LightGBM)
         self.prithvi_scaler = joblib.load(bundle_dir / "prithvi_scaler.joblib")
         self.prithvi_pca_mc = joblib.load(bundle_dir / "prithvi_pca.joblib")
         bin_pca_path = bundle_dir / "prithvi_pca_binary.joblib"
         self.prithvi_pca_bin = joblib.load(bin_pca_path) if bin_pca_path.exists() else self.prithvi_pca_mc
-        self.prithvi_xgb_bin = joblib.load(bundle_dir / "prithvi_xgb_binary.joblib")
-        self.prithvi_lgb_bin = joblib.load(bundle_dir / "prithvi_lgb_binary.joblib")
-        self.prithvi_xgb_mc = joblib.load(bundle_dir / "prithvi_xgb_multiclass.joblib")
-        self.prithvi_lgb_mc = joblib.load(bundle_dir / "prithvi_lgb_multiclass.joblib")
-        for m_xgb in (self.prithvi_xgb_bin, self.prithvi_xgb_mc):
-            m_xgb.set_params(n_jobs=1, device="cpu")
-        for m_lgb in (self.prithvi_lgb_bin, self.prithvi_lgb_mc):
-            m_lgb.set_params(n_jobs=1)
+
+        # Lazy caches for joblib & PyTorch models across all 10 architectures
+        self._sklearn_cache: dict[str, Any] = {}
+        self._dl_cache: dict[tuple[str, str], torch.nn.Module] = {}
 
         self.to_utm = Transformer.from_crs("EPSG:4326", gee_common.METRIC_CRS, always_xy=True)
+        self.to_wgs = Transformer.from_crs(gee_common.METRIC_CRS, "EPSG:4326", always_xy=True)
+
+    def _get_sklearn_model(self, filename: str) -> Any:
+        with self._lock:
+            if filename not in self._sklearn_cache:
+                path = self.bundle_dir / filename
+                if not path.exists():
+                    raise FileNotFoundError(
+                        f"Missing model artifact {path}. Run `python src/10_train_live_production.py --complete-bundle`."
+                    )
+                model = joblib.load(path)
+                # Force single-thread CPU inference for low-latency live predictions & clean exit
+                if hasattr(model, "set_params"):
+                    params = model.get_params(deep=False)
+                    if "n_jobs" in params:
+                        model.set_params(n_jobs=1)
+                    if "device" in params:
+                        model.set_params(device="cpu")
+                self._sklearn_cache[filename] = model
+            return self._sklearn_cache[filename]
+
+    def _get_dl_model(self, dl_arch: str, task: str) -> torch.nn.Module:
+        key = (dl_arch, task)
+        with self._lock:
+            if key not in self._dl_cache:
+                ckpt_path = self.bundle_dir / f"s1s2_{dl_arch}_{task}.pt"
+                if not ckpt_path.exists():
+                    raise FileNotFoundError(
+                        f"Missing DL checkpoint {ckpt_path}. Run `python src/10_train_live_production.py --complete-bundle`."
+                    )
+                n_cls = 2 if task == "binary" else self.n_classes
+                net = dl_mod.build_dl_model(dl_arch, n_cls, self.elapsed_days, 0).to(self.device)
+                net.load_state_dict(torch.load(ckpt_path, map_location=self.device))
+                net.eval()
+                self._dl_cache[key] = net
+            return self._dl_cache[key]
 
     def _ensure_gee(self) -> None:
         with self._lock:
@@ -256,10 +333,12 @@ class LiveCropPredictor:
             .filter(ee.Filter.eq("orbitProperties_pass", "DESCENDING"))
             .map(s1s2_mod._add_s1_indices)
         )
-        imgs: list[ee.Image] = []
-        for t_idx, w_start, w_end, _, _, _ in windows:
-            names = [f"{b}_t{t_idx:02d}" for b in S1_INDICES]
-            imgs.append(s1s2_mod._safe_median_composite(s1_col.filterDate(w_start, w_end), S1_INDICES, names))
+        imgs = [
+            s1s2_mod._safe_median_composite(
+                s1_col.filterDate(w_start, w_end), S1_INDICES, [f"{b}_t{t_idx:02d}" for b in S1_INDICES]
+            )
+            for t_idx, w_start, w_end, _, _, _ in windows
+        ]
         stacked = ee.Image.cat(imgs).toFloat()
 
         props = gee_common.retry_with_backoff(
@@ -274,10 +353,7 @@ class LiveCropPredictor:
             base_delay=1.5,
             label="live S1 reduceRegion",
         ) or {}
-        return {
-            idx_name: [props.get(f"{idx_name}_t{t:02d}") for t in range(N_STEPS)]
-            for idx_name in S1_INDICES
-        }
+        return {idx_name: [props.get(f"{idx_name}_t{t:02d}") for t in range(N_STEPS)] for idx_name in S1_INDICES}
 
     def _fetch_s2_single(
         self,
@@ -287,8 +363,7 @@ class LiveCropPredictor:
         reduce_scale: float,
     ) -> dict[str, list[float | None]]:
         """Query 24-step S2 NDVI, EVI & SAVI polygon means with Cloud Score+ cs_cdf >= 0.60."""
-        span_start = windows[0][1]
-        span_end = windows[-1][2]
+        span_start, span_end = windows[0][1], windows[-1][2]
         s2_col = (
             ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
             .filterBounds(roi_bounds)
@@ -301,10 +376,12 @@ class LiveCropPredictor:
             )
             .map(lambda img: s1s2_mod._add_s2_indices(img.updateMask(img.select("cs_cdf").gte(0.60))))
         )
-        imgs: list[ee.Image] = []
-        for t_idx, w_start, w_end, _, _, _ in windows:
-            names = [f"{b}_t{t_idx:02d}" for b in S2_INDICES]
-            imgs.append(s1s2_mod._safe_median_composite(s2_col.filterDate(w_start, w_end), S2_INDICES, names))
+        imgs = [
+            s1s2_mod._safe_median_composite(
+                s2_col.filterDate(w_start, w_end), S2_INDICES, [f"{b}_t{t_idx:02d}" for b in S2_INDICES]
+            )
+            for t_idx, w_start, w_end, _, _, _ in windows
+        ]
         stacked = ee.Image.cat(imgs).toFloat()
 
         props = gee_common.retry_with_backoff(
@@ -319,24 +396,12 @@ class LiveCropPredictor:
             base_delay=1.5,
             label="live S2 reduceRegion",
         ) or {}
-        return {
-            idx_name: [props.get(f"{idx_name}_t{t:02d}") for t in range(N_STEPS)]
-            for idx_name in S2_INDICES
-        }
+        return {idx_name: [props.get(f"{idx_name}_t{t:02d}") for t in range(N_STEPS)] for idx_name in S2_INDICES}
 
-    def _fetch_prithvi_chip_live(
-        self,
-        cx_utm: float,
-        cy_utm: float,
-        lat: float,
-        lon: float,
-        start_date_str: str,
-        end_date_str: str,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Download 32x32x6x6 Sentinel-2 HLS chip centered on (cx_utm, cy_utm)."""
-        bimonthly_wins, years, doys = build_dynamic_bimonthly_windows(start_date_str, end_date_str)
-        roi = ee.Geometry.Point([lon, lat]).buffer(600.0).bounds()
-
+    def _build_live_prithvi_stack(
+        self, roi: ee.Geometry, bimonthly_wins: list[tuple[str, str]]
+    ) -> ee.Image:
+        """Build 36-band (6 timestamps x 6 bands) int16 S2 stack for arbitrary ROI & date windows."""
         images: list[ee.Image] = []
         for t_idx, (w_start, w_end) in enumerate(bimonthly_wins):
             masked_col = gee_common.build_s2_cloud_masked_collection(
@@ -366,8 +431,17 @@ class LiveCropPredictor:
                 .rename([f"t{t_idx}_{b}" for b in chips_mod.PRITHVI_BANDS])
             )
             images.append(quantized)
+        return ee.Image.cat(images)
 
-        stacked_img = ee.Image.cat(images)
+    def _fetch_single_chip_from_stack(
+        self,
+        stacked_img: ee.Image,
+        cx_utm: float,
+        cy_utm: float,
+        bimonthly_wins: list[tuple[str, str]],
+        label: str = "live Prithvi chip",
+    ) -> np.ndarray:
+        """Download and cloud-fill a single 32x32x6x6 chip from an ee.Image stack."""
         half_extent = (chips_mod.CHIP_SIZE * 10.0) / 2.0
         request = {
             "expression": stacked_img,
@@ -388,40 +462,162 @@ class LiveCropPredictor:
 
         def _fetch() -> np.ndarray:
             raw_arr = ee.data.computePixels(request)
-            chip = np.empty((6, 6, chips_mod.CHIP_SIZE, chips_mod.CHIP_SIZE), dtype=np.int16)
-            for t_idx in range(6):
+            chip = np.empty((6, len(bimonthly_wins), chips_mod.CHIP_SIZE, chips_mod.CHIP_SIZE), dtype=np.int16)
+            for t_idx in range(len(bimonthly_wins)):
                 for b_idx, band in enumerate(chips_mod.PRITHVI_BANDS):
                     chip[b_idx, t_idx] = raw_arr[f"t{t_idx}_{band}"]
             return chip
 
-        chip = gee_common.retry_with_backoff(_fetch, max_retries=4, base_delay=1.5, label="live Prithvi chip")
+        chip = gee_common.retry_with_backoff(_fetch, max_retries=4, base_delay=1.5, label=label)
         chip, _ = chips_mod.fill_cloud_gaps(chip)
-        temporal_coords = np.stack([years, doys], axis=1)[None, :, :].astype(np.float32)  # (1, 6, 2)
-        location_coords = np.array([[lat, lon]], dtype=np.float32)  # (1, 2)
+        return chip
+
+    def _fetch_prithvi_chip_live(
+        self,
+        cx_utm: float,
+        cy_utm: float,
+        lat: float,
+        lon: float,
+        start_date_str: str,
+        end_date_str: str,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Download 1 x 6 x 6 x 32 x 32 chip centered on (cx_utm, cy_utm)."""
+        bimonthly_wins, years, doys = build_dynamic_bimonthly_windows(start_date_str, end_date_str)
+        roi = ee.Geometry.Point([lon, lat]).buffer(600.0).bounds()
+        stacked_img = self._build_live_prithvi_stack(roi, bimonthly_wins)
+        chip = self._fetch_single_chip_from_stack(stacked_img, cx_utm, cy_utm, bimonthly_wins)
+        temporal_coords = np.stack([years, doys], axis=1)[None, :, :].astype(np.float32)
+        location_coords = np.array([[lat, lon]], dtype=np.float32)
         return chip[None, ...], temporal_coords, location_coords
 
-    def _compute_single_prithvi_embedding(
+    def _compute_prithvi_embeddings(
         self,
         chips: np.ndarray,
         temporal_coords: np.ndarray,
         location_coords: np.ndarray,
+        batch_size: int = 16,
     ) -> np.ndarray:
-        """Run local CUDA FP16 Prithvi-EO-2.0-600M-TL forward pass on (1, 6, 6, 32, 32)."""
+        """Run local CUDA FP16 Prithvi-EO-2.0-600M-TL inference on (N, 6, 6, 32, 32)."""
         model = self._ensure_prithvi_backbone()
         mean_t = torch.tensor(prithvi_mod.HLS_MEAN, device=self.device, dtype=torch.float32).view(1, 6, 1, 1, 1)
         std_t = torch.tensor(prithvi_mod.HLS_STD, device=self.device, dtype=torch.float32).view(1, 6, 1, 1, 1)
 
-        x = prithvi_mod.preprocess_batch(chips, mean_t, std_t, self.device)
-        t_c = torch.from_numpy(temporal_coords).to(device=self.device, dtype=torch.float32)
-        l_c = torch.from_numpy(location_coords).to(device=self.device, dtype=torch.float32)
-        with torch.inference_mode():
-            if self.device.type == "cuda":
-                with torch.amp.autocast("cuda", dtype=torch.float16):
+        n = len(chips)
+        out = np.empty((n, prithvi_mod.EMBED_DIM), dtype=np.float32)
+        for pos in range(0, n, batch_size):
+            end = min(pos + batch_size, n)
+            x = prithvi_mod.preprocess_batch(chips[pos:end], mean_t, std_t, self.device)
+            t_c = torch.from_numpy(temporal_coords[pos:end]).to(device=self.device, dtype=torch.float32)
+            l_c = torch.from_numpy(location_coords[pos:end]).to(device=self.device, dtype=torch.float32)
+            with torch.inference_mode():
+                if self.device.type == "cuda":
+                    with torch.amp.autocast("cuda", dtype=torch.float16):
+                        feats = model(x, temporal_coords=t_c, location_coords=l_c)
+                else:
                     feats = model(x, temporal_coords=t_c, location_coords=l_c)
+            out[pos:end] = prithvi_mod.pool_encoder_tokens(feats[-1])
+        return out
+
+    def _predict_batch_arrays(
+        self,
+        X_ts: np.ndarray,
+        X_seq: np.ndarray,
+        emb: np.ndarray | None,
+        model_name: str,
+        use_prithvi: bool,
+    ) -> tuple[np.ndarray, np.ndarray, float, str, np.ndarray]:
+        """Vectorized inference across all 10 selectable models (Prithvi ON or OFF).
+
+        Returns:
+          (p_bin (N,), p_mc (N, C), thresh_bin, mode_badge, twdtw_dists (N, C))
+        """
+        if model_name not in SUPPORTED_MODELS:
+            raise ValueError(f"Unsupported model '{model_name}'. Choose one of {SUPPORTED_MODELS}.")
+
+        X_ts = np.nan_to_num(X_ts, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+        X_seq = np.nan_to_num(X_seq, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+
+        # Always compute TWDTW distances for interpretability / nearest reference crop
+        X_seq_tw_z = (X_seq.astype(np.float64) - self.tw_mean) / self.tw_std
+        tw_dists = tw_mod.compute_twdtw_distance_matrix(X_seq_tw_z, self.tw_templates, self.tw_weights)
+
+        emb_pca_bin = None
+        emb_pca_mc = None
+        if use_prithvi and emb is not None:
+            emb_scaled = self.prithvi_scaler.transform(emb)
+            emb_pca_bin = self.prithvi_pca_bin.transform(emb_scaled).astype(np.float32)
+            emb_pca_mc = self.prithvi_pca_mc.transform(emb_scaled).astype(np.float32)
+
+        # Dispatch cleanly across the 10 models
+        if model_name in {"Ensemble (LightGBM + XGBoost)", "LightGBM", "XGBoost", "RBF-SVM"}:
+            if use_prithvi and emb_pca_bin is not None and emb_pca_mc is not None:
+                X_b = np.hstack([X_ts, emb_pca_bin])
+                X_m = np.hstack([X_ts, emb_pca_mc])
+                prefix = "prithvi"
+                thresh_bin = float(self.meta["prithvi_bin_threshold"])
+                badge = f"{model_name} + Prithvi-EO-2.0-600M-TL"
             else:
-                feats = model(x, temporal_coords=t_c, location_coords=l_c)
-        emb = prithvi_mod.pool_encoder_tokens(feats[-1])
-        return emb  # (1, 1280)
+                X_b = X_ts
+                X_m = X_ts
+                prefix = "s1s2"
+                thresh_bin = float(self.meta.get("s1s2_bin_threshold", 0.5))
+                badge = f"{model_name} (S1 + S2)"
+
+            if model_name == "Ensemble (LightGBM + XGBoost)":
+                xgb_b = self._get_sklearn_model(f"{prefix}_xgb_binary.joblib")
+                lgb_b = self._get_sklearn_model(f"{prefix}_lgb_binary.joblib")
+                xgb_m = self._get_sklearn_model(f"{prefix}_xgb_multiclass.joblib")
+                lgb_m = self._get_sklearn_model(f"{prefix}_lgb_multiclass.joblib")
+                wb = float(self.meta["prithvi_ens_w_xgb_binary"]) if prefix == "prithvi" else 0.5
+                wm = float(self.meta["prithvi_ens_w_xgb_multiclass"]) if prefix == "prithvi" else 0.5
+                p_bin = wb * xgb_b.predict_proba(X_b)[:, 1] + (1.0 - wb) * lgb_b.predict_proba(X_b)[:, 1]
+                p_mc = wm * xgb_m.predict_proba(X_m) + (1.0 - wm) * lgb_m.predict_proba(X_m)
+            elif model_name == "LightGBM":
+                p_bin = self._get_sklearn_model(f"{prefix}_lgb_binary.joblib").predict_proba(X_b)[:, 1]
+                p_mc = self._get_sklearn_model(f"{prefix}_lgb_multiclass.joblib").predict_proba(X_m)
+            elif model_name == "XGBoost":
+                p_bin = self._get_sklearn_model(f"{prefix}_xgb_binary.joblib").predict_proba(X_b)[:, 1]
+                p_mc = self._get_sklearn_model(f"{prefix}_xgb_multiclass.joblib").predict_proba(X_m)
+            else:  # RBF-SVM
+                p_bin = self._get_sklearn_model(f"{prefix}_svm_binary.joblib").predict_proba(X_b)[:, 1]
+                p_mc = self._get_sklearn_model(f"{prefix}_svm_multiclass.joblib").predict_proba(X_m)
+        else:
+            # Temporal Models (TempCNN, 1D-ResNet, InceptionTime, L-TAE, BiGRU+Attn, TWDTW)
+            if model_name == "TWDTW (Time-Weighted DTW)":
+                d_sc, d_non_sc, _ = tw_mod.split_binary_distances(tw_dists, self.sugarcane_idx)
+                p_bin_seq = tw_mod.softmax_negative_distances(np.column_stack([d_non_sc, d_sc]), self.tw_tau_bin)[:, 1]
+                p_mc_seq = tw_mod.softmax_negative_distances(tw_dists, self.tw_tau_mc)
+            else:
+                dl_arch = DL_NAME_MAP[model_name]
+                X_seq_s = ((X_seq - self.seq_mean) / self.seq_std).astype(np.float32)
+                net_bin = self._get_dl_model(dl_arch, "binary")
+                net_mc = self._get_dl_model(dl_arch, "multiclass")
+                x_t = torch.from_numpy(X_seq_s).to(self.device)
+                with torch.inference_mode():
+                    p_bin_seq = F.softmax(net_bin(x_t), dim=-1)[:, 1].cpu().numpy()
+                    p_mc_seq = F.softmax(net_mc(x_t), dim=-1).cpu().numpy()
+
+            if use_prithvi and emb_pca_mc is not None:
+                emb_head_b = self._get_sklearn_model("prithvi_emb_head_binary.joblib")
+                emb_head_m = self._get_sklearn_model("prithvi_emb_head_multiclass.joblib")
+                p_bin_emb = emb_head_b.predict_proba(emb_pca_mc)[:, 1]
+                p_mc_emb = emb_head_m.predict_proba(emb_pca_mc)
+                # Calibrated late probability fusion with Prithvi-EO-2.0-600M-TL
+                p_bin = 0.65 * p_bin_seq + 0.35 * p_bin_emb
+                p_mc = 0.65 * p_mc_seq + 0.35 * p_mc_emb
+                thresh_bin = 0.50
+                badge = f"{model_name} + Prithvi-EO-2.0-600M-TL"
+            else:
+                p_bin = p_bin_seq
+                p_mc = p_mc_seq
+                thresh_bin = 0.50
+                badge = f"{model_name} (S1 + S2)"
+
+        p_bin = np.clip(np.nan_to_num(np.asarray(p_bin, dtype=np.float64), nan=0.5), 0.0, 1.0)
+        p_mc = np.clip(np.nan_to_num(np.asarray(p_mc, dtype=np.float64), nan=0.0), 0.0, None)
+        row_sums = p_mc.sum(axis=1, keepdims=True)
+        p_mc = np.where(row_sums > 0, p_mc / np.maximum(row_sums, 1e-12), 1.0 / self.n_classes)
+        return p_bin, p_mc, thresh_bin, badge, tw_dists
 
     def predict_geometry(
         self,
@@ -429,6 +625,7 @@ class LiveCropPredictor:
         start_date: str = DEFAULT_START_DATE,
         end_date: str = DEFAULT_END_DATE,
         use_prithvi: bool = True,
+        model_name: str = "Ensemble (LightGBM + XGBoost)",
         progress_callback: Any | None = None,
     ) -> dict[str, Any]:
         """Run end-to-end live GEE + ML/DL/Prithvi prediction for any WGS84 Shapely geometry."""
@@ -444,23 +641,16 @@ class LiveCropPredictor:
         if not geom_clean.is_valid:
             geom_clean = geom_clean.make_valid()
         centroid = geom_clean.centroid
-        lat = float(centroid.y)
-        lon = float(centroid.x)
+        lat, lon = float(centroid.y), float(centroid.x)
         cx_utm, cy_utm = self.to_utm.transform(lon, lat)
 
-        # If geometry is a Point, buffer 30m in UTM so reduceRegion samples field pixels cleanly
         if geom_clean.geom_type == "Point":
             poly_utm = Point(cx_utm, cy_utm).buffer(30.0)
-            to_wgs = Transformer.from_crs(gee_common.METRIC_CRS, "EPSG:4326", always_xy=True)
-            from shapely.ops import transform as shp_transform
-
-            poly_wgs = shp_transform(to_wgs.transform, poly_utm)
+            poly_wgs = shp_transform(self.to_wgs.transform, poly_utm)
             reduce_scale = 10.0
         else:
             poly_wgs = geom_clean
-            # Estimate size in degrees -> switch to 20m scale if huge polygon
-            area_deg2 = float(poly_wgs.area)
-            reduce_scale = 20.0 if area_deg2 > 1e-4 else 10.0
+            reduce_scale = 20.0 if float(poly_wgs.area) > 1e-4 else 10.0
 
         ee_geom = ee.Geometry(mapping(poly_wgs))
         roi_bounds = ee_geom.buffer(50.0).bounds()
@@ -476,8 +666,7 @@ class LiveCropPredictor:
 
         def _timed_call(fn: Any, *a: Any, **kw: Any) -> tuple[Any, float]:
             ts = time.perf_counter()
-            res = fn(*a, **kw)
-            return res, time.perf_counter() - ts
+            return fn(*a, **kw), time.perf_counter() - ts
 
         with ThreadPoolExecutor(max_workers=3) as ex:
             fut_s1 = ex.submit(_timed_call, self._fetch_s1_single, ee_geom, roi_bounds, windows, reduce_scale)
@@ -487,84 +676,39 @@ class LiveCropPredictor:
                 if use_prithvi
                 else None
             )
-
             s1_res, t_s1 = fut_s1.result()
             s2_res, t_s2 = fut_s2.result()
             raw_vals.update(s1_res)
             raw_vals.update(s2_res)
             t_s1s2_sec = max(t_s1, t_s2)
-
             if fut_chip is not None:
                 chip_data, t_chip_sec = fut_chip.result()
 
         t_inf_0 = time.perf_counter()
         curves, stats, valid_counts = _smooth_single_timeseries(raw_vals, windows)
-        X_ts = np.nan_to_num(
-            np.array([[stats[col] for col in self.ts_feature_cols]], dtype=np.float32),
-            nan=0.0,
-            posinf=0.0,
-            neginf=0.0,
-        )  # (1, 155)
-        X_seq = np.nan_to_num(
-            np.stack([curves[idx] for idx in ALL_INDICES], axis=-1)[None, :, :].astype(np.float32),
-            nan=0.0,
-            posinf=0.0,
-            neginf=0.0,
-        )  # (1, 24, 5)
+        X_ts = np.array([[stats[col] for col in self.ts_feature_cols]], dtype=np.float32)
+        X_seq = np.stack([curves[idx] for idx in ALL_INDICES], axis=-1)[None, :, :].astype(np.float32)
 
-        # TWDTW nearest template comparison
-        X_seq_tw_z = ((X_seq.astype(np.float64) - self.tw_mean) / self.tw_std)
-        tw_dists = tw_mod.compute_twdtw_distance_matrix(X_seq_tw_z, self.tw_templates, self.tw_weights)[0]
+        emb = None
+        if use_prithvi and chip_data is not None:
+            _notify(f"Extracting CUDA FP16 Prithvi-EO-2.0-600M embeddings & running {model_name}...")
+            chips, t_coords, l_coords = chip_data
+            emb = self._compute_prithvi_embeddings(chips, t_coords, l_coords)
+        else:
+            _notify(f"Running {model_name} (S1 + S2)...")
+
+        p_bin_arr, p_mc_arr, thresh_bin, mode_badge, tw_dists_mat = self._predict_batch_arrays(
+            X_ts, X_seq, emb, model_name=model_name, use_prithvi=use_prithvi
+        )
+        p_bin = float(p_bin_arr[0])
+        p_mc = p_mc_arr[0]
+        tw_dists = tw_dists_mat[0]
         tw_probs = tw_mod.softmax_negative_distances(tw_dists[None, :], self.tw_tau_mc)[0]
         tw_order = np.argsort(tw_dists)
         twdtw_top3 = [
             {"crop": self.classes[int(idx)], "distance": round(float(tw_dists[int(idx)]), 4), "probability": round(float(tw_probs[int(idx)]), 4)}
             for idx in tw_order[:3]
         ]
-
-        if use_prithvi and chip_data is not None:
-            _notify("Running CUDA FP16 Prithvi-EO-2.0-600M-TL embeddings & XGB+LGB ensemble...")
-            chips, t_coords, l_coords = chip_data
-            emb = self._compute_single_prithvi_embedding(chips, t_coords, l_coords)
-            emb_scaled = self.prithvi_scaler.transform(emb)
-            X_full_bin = np.hstack([X_ts, self.prithvi_pca_bin.transform(emb_scaled).astype(np.float32)])
-            X_full_mc = np.hstack([X_ts, self.prithvi_pca_mc.transform(emb_scaled).astype(np.float32)])
-
-            w_xb = float(self.meta["prithvi_ens_w_xgb_binary"])
-            w_xm = float(self.meta["prithvi_ens_w_xgb_multiclass"])
-            p_bin = float(
-                w_xb * self.prithvi_xgb_bin.predict_proba(X_full_bin)[0, 1]
-                + (1.0 - w_xb) * self.prithvi_lgb_bin.predict_proba(X_full_bin)[0, 1]
-            )
-            p_mc = (
-                w_xm * self.prithvi_xgb_mc.predict_proba(X_full_mc)[0]
-                + (1.0 - w_xm) * self.prithvi_lgb_mc.predict_proba(X_full_mc)[0]
-            )
-            thresh_bin = float(self.meta["prithvi_bin_threshold"])
-            mode_name = "Full Prithvi-600M + S1 + S2 Ensemble (LGB+XGB)"
-        else:
-            _notify("Running Fast S1+S2 LightGBM + L-TAE temporal attention ensemble...")
-            X_seq_s = ((X_seq - self.seq_mean) / self.seq_std).astype(np.float32)
-            with torch.inference_mode():
-                x_t = torch.from_numpy(X_seq_s).to(self.device)
-                p_ltae_bin = float(F.softmax(self.ltae_bin(x_t), dim=-1)[0, 1].cpu().item())
-                p_ltae_mc = F.softmax(self.ltae_mc(x_t), dim=-1)[0].cpu().numpy()
-
-            p_lgb_bin = float(self.s1s2_lgb_bin.predict_proba(X_ts)[0, 1])
-            p_lgb_mc = self.s1s2_lgb_mc.predict_proba(X_ts)[0]
-
-            w_lb = float(self.meta["s1s2_ens_w_lgb_binary"])
-            w_lm = float(self.meta["s1s2_ens_w_lgb_multiclass"])
-            p_bin = float(w_lb * p_lgb_bin + (1.0 - w_lb) * p_ltae_bin)
-            p_mc = (w_lm * p_lgb_mc + (1.0 - w_lm) * p_ltae_mc)
-            thresh_bin = float(self.meta["s1s2_bin_threshold"])
-            mode_name = "Fast S1 + S2 Live Fallback (LGB+LTAE)"
-
-        p_mc = np.nan_to_num(np.asarray(p_mc, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
-        p_mc = np.clip(p_mc, 0.0, None)
-        if p_mc.sum() > 0:
-            p_mc = p_mc / p_mc.sum()
-        p_bin = float(np.clip(np.nan_to_num(p_bin, nan=0.5), 0.0, 1.0))
 
         order = np.argsort(-p_mc)
         top3 = [{"crop": self.classes[int(i)], "probability": round(float(p_mc[int(i)]), 4)} for i in order[:3]]
@@ -586,7 +730,8 @@ class LiveCropPredictor:
             "predicted_crop": pred_crop,
             "sugarcane_prob": round(p_bin, 4),
             "top3_crops": top3,
-            "mode_used": mode_name,
+            "mode_used": mode_badge,
+            "model_name": model_name,
             "timeseries": ts_payload,
             "latency_sec": {
                 "total": round(time.perf_counter() - t0, 2),
@@ -594,8 +739,7 @@ class LiveCropPredictor:
                 "gee_prithvi_chip": round(t_chip_sec, 2),
                 "inference": round(t_inf_sec, 3),
             },
-            # Detailed / compatible fields
-            "mode": mode_name,
+            "mode": mode_badge,
             "use_prithvi": bool(use_prithvi),
             "sugarcane_probability": round(p_bin, 4),
             "sugarcane_threshold": round(thresh_bin, 4),
@@ -609,6 +753,209 @@ class LiveCropPredictor:
             "date_range": {"start_date": start_date, "end_date": end_date},
         }
 
+    def predict_gdf(
+        self,
+        gdf: gpd.GeoDataFrame,
+        start_date: str = DEFAULT_START_DATE,
+        end_date: str = DEFAULT_END_DATE,
+        use_prithvi: bool = True,
+        model_name: str = "Ensemble (LightGBM + XGBoost)",
+        max_polygons: int = 100,
+        progress_callback: Any | None = None,
+    ) -> dict[str, Any]:
+        """Batch live GEE + Prithvi-600M prediction over an uploaded polygon GeoDataFrame (<= 100 polygons)."""
+        def _upd(frac: float, msg: str) -> None:
+            if progress_callback is not None:
+                progress_callback(min(max(frac, 0.0), 1.0), msg)
+
+        t0 = time.perf_counter()
+        self._ensure_gee()
+
+        work_gdf = gdf.copy().reset_index(drop=True)
+        if len(work_gdf) > max_polygons:
+            work_gdf = work_gdf.iloc[:max_polygons].copy()
+
+        # Reproject to WGS84 & UTM 43N for centroids + area_ha
+        if work_gdf.crs is None or work_gdf.crs.to_epsg() != 4326:
+            work_gdf = work_gdf.to_crs("EPSG:4326")
+        utm_gdf = work_gdf.to_crs(gee_common.METRIC_CRS)
+        cent_utm = utm_gdf.geometry.centroid
+        cent_wgs = cent_utm.to_crs("EPSG:4326")
+        cx_arr = cent_utm.x.to_numpy(dtype=np.float64)
+        cy_arr = cent_utm.y.to_numpy(dtype=np.float64)
+        lat_arr = cent_wgs.y.to_numpy(dtype=np.float64)
+        lon_arr = cent_wgs.x.to_numpy(dtype=np.float64)
+        area_ha_arr = (utm_gdf.geometry.area.to_numpy(dtype=np.float64) / 10_000.0).round(3)
+
+        # Build clean GEE reduction geometries (buffer Point geometries 30m in UTM)
+        gee_geoms = []
+        for idx in range(len(work_gdf)):
+            g = force_2d(work_gdf.geometry.iloc[idx])
+            if not g.is_valid:
+                g = g.make_valid()
+            if g.geom_type == "Point":
+                g = shp_transform(self.to_wgs.transform, Point(cx_arr[idx], cy_arr[idx]).buffer(30.0))
+            gee_geoms.append(g)
+
+        batch_gdf = gpd.GeoDataFrame(
+            {"sample_id": np.arange(len(work_gdf), dtype=int)},
+            geometry=gee_geoms,
+            crs="EPSG:4326",
+        )
+        windows = build_dynamic_24_windows(start_date, end_date)
+        win_ts = [(w[0], w[1], w[2], w[3], w[4]) for w in windows]
+        n_poly = len(batch_gdf)
+
+        _upd(0.10, f"Querying GEE Sentinel-1 & Sentinel-2 for {n_poly} polygon(s)...")
+
+        # Chunk GEE reduceRegions (up to 25 polygons per request) cleanly in parallel
+        chunk_size = 25
+        chunks = [batch_gdf.iloc[s : s + chunk_size].copy() for s in range(0, n_poly, chunk_size)]
+
+        def _extract_s1_s2_chunk(sub_gdf: gpd.GeoDataFrame) -> pd.DataFrame:
+            fc = s1s2_mod._gdf_to_fc(sub_gdf)
+            s1_img, s1_bands = s1s2_mod.build_s1_image(win_ts, fc)
+            s2_img, s2_bands = s1s2_mod.build_s2_image(win_ts, fc)
+            comb_img = ee.Image.cat([s1_img, s2_img]).toFloat()
+            all_b = s1_bands + s2_bands
+            info = gee_common.retry_with_backoff(
+                lambda: comb_img.reduceRegions(
+                    collection=fc,
+                    reducer=ee.Reducer.mean(),
+                    scale=10,
+                    tileScale=4,
+                ).getInfo(),
+                max_retries=4,
+                base_delay=2.0,
+                label=f"live batch S1+S2 (n={len(sub_gdf)})",
+            )
+            recs: list[dict[str, Any]] = []
+            for feat in info.get("features", []):
+                props = feat.get("properties") or {}
+                rec: dict[str, Any] = {"sample_id": int(props["sample_id"])}
+                for b in all_b:
+                    v = props.get(b)
+                    rec[b] = float(v) if v is not None else np.nan
+                recs.append(rec)
+            return pd.DataFrame(recs)
+
+        raw_parts: list[pd.DataFrame] = []
+        with ThreadPoolExecutor(max_workers=min(8, len(chunks))) as ex:
+            for i_c, df_c in enumerate(ex.map(_extract_s1_s2_chunk, chunks)):
+                raw_parts.append(df_c)
+                _upd(0.10 + 0.35 * ((i_c + 1) / len(chunks)), f"Extracted S1+S2 time series chunk {i_c + 1}/{len(chunks)}...")
+
+        raw_df = pd.concat(raw_parts, ignore_index=True).sort_values("sample_id").reset_index(drop=True)
+        X_ts_list: list[np.ndarray] = []
+        X_seq_list: list[np.ndarray] = []
+        for idx in range(n_poly):
+            row_r = raw_df.iloc[idx]
+            raw_dict = {
+                idx_name: [None if pd.isna(row_r[f"{idx_name}_t{t:02d}"]) else float(row_r[f"{idx_name}_t{t:02d}"]) for t in range(N_STEPS)]
+                for idx_name in ALL_INDICES
+            }
+            curves, stats, _ = _smooth_single_timeseries(raw_dict, windows)
+            X_ts_list.append(np.array([stats[col] for col in self.ts_feature_cols], dtype=np.float32))
+            X_seq_list.append(np.stack([curves[idx_n] for idx_n in ALL_INDICES], axis=-1).astype(np.float32))
+
+        X_ts = np.stack(X_ts_list, axis=0)
+        X_seq = np.stack(X_seq_list, axis=0)
+
+        emb: np.ndarray | None = None
+        t_chip_sec = 0.0
+        if use_prithvi:
+            t_c0 = time.perf_counter()
+            _upd(0.50, f"Downloading {n_poly} x 32x32 6-band Sentinel-2 chips for Prithvi-600M...")
+            bimonthly_wins, years, doys = build_dynamic_bimonthly_windows(start_date, end_date)
+            pad_deg = 0.05
+            roi_bbox = ee.Geometry.Rectangle([
+                float(lon_arr.min() - pad_deg),
+                float(lat_arr.min() - pad_deg),
+                float(lon_arr.max() + pad_deg),
+                float(lat_arr.max() + pad_deg),
+            ])
+            stacked_img = self._build_live_prithvi_stack(roi_bbox, bimonthly_wins)
+            chips = np.empty((n_poly, 6, 6, chips_mod.CHIP_SIZE, chips_mod.CHIP_SIZE), dtype=np.int16)
+
+            def _dl_idx(i_p: int) -> tuple[int, np.ndarray]:
+                return i_p, self._fetch_single_chip_from_stack(
+                    stacked_img, float(cx_arr[i_p]), float(cy_arr[i_p]), bimonthly_wins, label=f"batch chip {i_p}"
+                )
+
+            with ThreadPoolExecutor(max_workers=min(10, n_poly)) as ex:
+                done_c = 0
+                for i_p, ch in ex.map(_dl_idx, range(n_poly)):
+                    chips[i_p] = ch
+                    done_c += 1
+                    _upd(0.50 + 0.30 * (done_c / n_poly), f"Downloaded Prithvi chip {done_c}/{n_poly}...")
+
+            _upd(0.84, f"Running CUDA FP16 Prithvi-EO-2.0-600M-TL inference on {n_poly} chips...")
+            t_coords = np.broadcast_to(np.stack([years, doys], axis=1)[None, :, :], (n_poly, 6, 2)).copy()
+            l_coords = np.stack([lat_arr, lon_arr], axis=1).astype(np.float32)
+            emb = self._compute_prithvi_embeddings(chips, t_coords, l_coords, batch_size=16)
+            t_chip_sec = time.perf_counter() - t_c0
+
+        _upd(0.92, f"Running {model_name} classification across {n_poly} polygons...")
+        p_bin_arr, p_mc_arr, thresh_bin, mode_badge, _ = self._predict_batch_arrays(
+            X_ts, X_seq, emb, model_name=model_name, use_prithvi=use_prithvi
+        )
+        pred_indices = np.argmax(p_mc_arr, axis=1)
+
+        out_gdf = work_gdf.copy()
+        out_gdf["feature_id"] = np.arange(1, n_poly + 1, dtype=int)
+        out_gdf["lat"] = np.round(lat_arr, 6)
+        out_gdf["lon"] = np.round(lon_arr, 6)
+        out_gdf["area_ha"] = area_ha_arr
+        out_gdf["predicted_crop"] = [self.classes[int(i)] for i in pred_indices]
+        out_gdf["sugarcane_prob"] = np.round(p_bin_arr, 4)
+        out_gdf["is_sugarcane_pred"] = (p_bin_arr >= thresh_bin).astype(int)
+        out_gdf["mode_used"] = mode_badge
+
+        top3_texts: list[str] = []
+        for i in range(n_poly):
+            ord_i = np.argsort(-p_mc_arr[i])[:3]
+            top3_texts.append(", ".join([f"{self.classes[int(c)]} ({p_mc_arr[i, int(c)] * 100:.1f}%)" for c in ord_i]))
+        out_gdf["top3_probabilities"] = top3_texts
+
+        # Auto-evaluate against existing ground-truth label column if present
+        gt_col = detect_gt_label_column(work_gdf)
+        gt_metrics: dict[str, Any] | None = None
+        if gt_col is not None:
+            norm_truth: list[str] = []
+            valid_gt_mask = np.ones(n_poly, dtype=bool)
+            for idx_r, raw_val in enumerate(work_gdf[gt_col].tolist()):
+                try:
+                    canon, _ = harmonize_mod.parse_crop_and_stage(str(raw_val))
+                    norm_truth.append(canon)
+                except Exception:
+                    norm_truth.append(str(raw_val))
+                    valid_gt_mask[idx_r] = False
+            out_gdf["true_crop"] = norm_truth
+            if valid_gt_mask.any():
+                y_t = out_gdf.loc[valid_gt_mask, "true_crop"].to_numpy()
+                y_p = out_gdf.loc[valid_gt_mask, "predicted_crop"].to_numpy()
+                sc_t = (y_t == "Sugarcane").astype(int)
+                sc_p = out_gdf.loc[valid_gt_mask, "is_sugarcane_pred"].to_numpy()
+                gt_metrics = {
+                    "gt_column": gt_col,
+                    "n_evaluated": int(valid_gt_mask.sum()),
+                    "multiclass_oa": round(float(accuracy_score(y_t, y_p)), 4),
+                    "sugarcane_f1": round(float(f1_score(sc_t, sc_p, zero_division=0)), 4) if sc_t.sum() > 0 else None,
+                    "sugarcane_true_count": int(sc_t.sum()),
+                }
+
+        _upd(1.0, "Batch classification complete!")
+        return {
+            "gdf": out_gdf,
+            "mode_used": mode_badge,
+            "n_polygons": n_poly,
+            "gt_metrics": gt_metrics,
+            "latency_sec": {
+                "total": round(time.perf_counter() - t0, 2),
+                "prithvi_chips_and_emb": round(t_chip_sec, 2),
+            },
+        }
+
     def predict_point(
         self,
         lat: float,
@@ -616,6 +963,7 @@ class LiveCropPredictor:
         start_date: str = DEFAULT_START_DATE,
         end_date: str = DEFAULT_END_DATE,
         use_prithvi: bool = True,
+        model_name: str = "Ensemble (LightGBM + XGBoost)",
         progress_callback: Any | None = None,
     ) -> dict[str, Any]:
         """Predict crop class and Sugarcane probability for any (lat, lon)."""
@@ -624,6 +972,7 @@ class LiveCropPredictor:
             start_date=start_date,
             end_date=end_date,
             use_prithvi=use_prithvi,
+            model_name=model_name,
             progress_callback=progress_callback,
         )
 
@@ -636,6 +985,7 @@ class LiveCropPredictor:
         start_date: str = DEFAULT_START_DATE,
         end_date: str = DEFAULT_END_DATE,
         use_prithvi: bool = True,
+        model_name: str = "Ensemble (LightGBM + XGBoost)",
         progress_callback: Any | None = None,
     ) -> dict[str, Any]:
         """Predict dominant crop class over a WGS84 bounding box."""
@@ -644,6 +994,7 @@ class LiveCropPredictor:
             start_date=start_date,
             end_date=end_date,
             use_prithvi=use_prithvi,
+            model_name=model_name,
             progress_callback=progress_callback,
         )
 
@@ -653,6 +1004,7 @@ class LiveCropPredictor:
         start_date: str = DEFAULT_START_DATE,
         end_date: str = DEFAULT_END_DATE,
         use_prithvi: bool = True,
+        model_name: str = "Ensemble (LightGBM + XGBoost)",
         progress_callback: Any | None = None,
     ) -> dict[str, Any]:
         """Predict from a GeoJSON Geometry or Feature / FeatureCollection."""
@@ -668,28 +1020,7 @@ class LiveCropPredictor:
             start_date=start_date,
             end_date=end_date,
             use_prithvi=use_prithvi,
-            progress_callback=progress_callback,
-        )
-
-    def predict_vector_file(
-        self,
-        file_path: Path,
-        feature_index: int = 0,
-        start_date: str = DEFAULT_START_DATE,
-        end_date: str = DEFAULT_END_DATE,
-        use_prithvi: bool = True,
-        progress_callback: Any | None = None,
-    ) -> dict[str, Any]:
-        """Predict for a selected feature in an uploaded .geojson / .shp / .gpkg file."""
-        gdf = gpd.read_file(file_path)
-        if gdf.crs is not None and gdf.crs.to_epsg() != 4326:
-            gdf = gdf.to_crs("EPSG:4326")
-        geom = gdf.geometry.iloc[feature_index]
-        return self.predict_geometry(
-            geom,
-            start_date=start_date,
-            end_date=end_date,
-            use_prithvi=use_prithvi,
+            model_name=model_name,
             progress_callback=progress_callback,
         )
 
@@ -715,7 +1046,8 @@ def main() -> None:
     parser.add_argument("--lon", type=float, required=True)
     parser.add_argument("--start-date", type=str, default=DEFAULT_START_DATE)
     parser.add_argument("--end-date", type=str, default=DEFAULT_END_DATE)
-    parser.add_argument("--no-prithvi", action="store_true", help="Use Fast S1+S2 mode without Prithvi chip fetch.")
+    parser.add_argument("--model", type=str, default="Ensemble (LightGBM + XGBoost)", choices=SUPPORTED_MODELS)
+    parser.add_argument("--no-prithvi", action="store_true", help="Disable Prithvi-EO-2.0-600M-TL fusion.")
     args = parser.parse_args()
 
     pred = get_predictor()
@@ -725,6 +1057,7 @@ def main() -> None:
         start_date=args.start_date,
         end_date=args.end_date,
         use_prithvi=not args.no_prithvi,
+        model_name=args.model,
     )
     print(json.dumps(res, indent=2))
 

@@ -20,6 +20,7 @@ Outputs:
 
 from __future__ import annotations
 
+import argparse
 import copy
 import importlib
 import json
@@ -53,7 +54,9 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
+from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import LabelEncoder, StandardScaler
+from sklearn.svm import SVC
 from sklearn.utils.class_weight import compute_sample_weight
 
 warnings.filterwarnings("ignore")
@@ -955,7 +958,258 @@ def plot_test20_per_crop_f1(per_crop_df: pd.DataFrame, out_path: Path) -> None:
     plt.close(fig)
 
 
+def _train_generic_dl_train80(
+    model_name: str,
+    X_seq_tr: np.ndarray,
+    y_tr: np.ndarray,
+    folds_tr: np.ndarray,
+    n_classes: int,
+    task: str,
+    elapsed_days: np.ndarray,
+    device: torch.device,
+    seq_mean: np.ndarray,
+    seq_std: np.ndarray,
+    epochs: int = 38,
+    patience: int = 8,
+    batch_size: int = 256,
+    lr: float = 1.5e-3,
+) -> dict[str, torch.Tensor]:
+    """Fit any DL architecture cleanly on train_80pct (early-stop epoch calibrated on fold_0, refit full 80%)."""
+    X_seq_s = ((X_seq_tr - seq_mean) / seq_std).astype(np.float32)
+    tr_idx = folds_tr != 0
+    va_idx = folds_tr == 0
+    cls_n = 2 if task == "binary" else n_classes
+
+    def _run_fit(X_a: np.ndarray, y_a: np.ndarray, n_ep: int, X_v: np.ndarray | None = None, y_v: np.ndarray | None = None) -> tuple[dict[str, torch.Tensor], int]:
+        dl_mod.set_global_seed(RANDOM_STATE)
+        model = dl_mod.build_dl_model(model_name, cls_n, elapsed_days, 0).to(device)
+        alpha_pow = 0.70 if task == "binary" else 0.55
+        alpha_w = dl_mod.compute_class_weights(y_a, cls_n, power=alpha_pow).to(device)
+        criterion = dl_mod.FocalLoss(alpha=alpha_w, gamma=2.0).to(device)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=n_ep, eta_min=1e-5)
+
+        x_t = torch.from_numpy(X_a).to(device)
+        y_t = torch.from_numpy(y_a).long().to(device)
+        x_vt = torch.from_numpy(X_v).to(device) if X_v is not None else None
+
+        best_sc = -1.0
+        best_ep = n_ep
+        best_st = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        no_imp = 0
+        min_ep = min(10, max(1, n_ep // 4))
+
+        for ep in range(1, n_ep + 1):
+            model.train()
+            perm = torch.randperm(len(x_t), device=device)
+            for s in range(0, len(x_t), batch_size):
+                idx = perm[s : s + batch_size]
+                if len(idx) < 2:
+                    continue
+                optimizer.zero_grad(set_to_none=True)
+                with torch.amp.autocast("cuda", enabled=(device.type == "cuda")):
+                    loss = criterion(model(x_t[idx]), y_t[idx])
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                optimizer.step()
+            scheduler.step()
+
+            if x_vt is not None and y_v is not None:
+                model.eval()
+                with torch.inference_mode():
+                    vp = model(x_vt).argmax(dim=-1).cpu().numpy()
+                sc = float(f1_score(y_v, vp, average="macro", zero_division=0))
+                if sc > best_sc + 1e-5:
+                    best_sc = sc
+                    best_ep = ep
+                    best_st = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                    no_imp = 0
+                else:
+                    no_imp += 1
+                if ep >= min_ep and no_imp >= patience:
+                    break
+
+        if x_vt is None:
+            best_st = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        return best_st, best_ep
+
+    _, best_ep = _run_fit(X_seq_s[tr_idx], y_tr[tr_idx], epochs, X_seq_s[va_idx], y_tr[va_idx])
+    refit_ep = max(14, int(round(best_ep * 1.05)))
+    final_state, _ = _run_fit(X_seq_s, y_tr, refit_ep)
+    return final_state
+
+
+def complete_bundle_and_mandya_points(d: dict[str, Any], device: torch.device) -> None:
+    """Train any missing 80%-split models (SVM, S1+S2 XGB, 4 DL nets, Prithvi emb head) & Mandya map points."""
+    t0 = time.perf_counter()
+    tr, te = d["train_mask"], d["test_mask"]
+    le = d["label_encoder"]
+    classes = le.classes_.tolist()
+    n_classes = len(classes)
+
+    meta_path = BUNDLE_DIR / "label_encoder.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+
+    scaler = joblib.load(BUNDLE_DIR / "prithvi_scaler.joblib")
+    pca = joblib.load(BUNDLE_DIR / "prithvi_pca.joblib")
+    seq_sc = np.load(BUNDLE_DIR / "s1s2_seq_scaler.npz")
+    seq_mean = seq_sc["mean"].astype(np.float32)
+    seq_std = seq_sc["std"].astype(np.float32)
+
+    X_ts_tr = d["X_ts"][tr]
+    X_emb_pca_tr = pca.transform(scaler.transform(d["X_emb"][tr])).astype(np.float32)
+    X_full_tr = np.hstack([X_ts_tr, X_emb_pca_tr])
+    y_bin_tr = d["y_bin"][tr]
+    y_mc_tr = d["y_mc"][tr]
+    folds_tr = d["folds"][tr]
+
+    # 1. Standalone S1+S2 XGBoost (when Prithvi toggle is OFF)
+    for task, y_tr_t, fname in [
+        ("binary", y_bin_tr, "s1s2_xgb_binary.joblib"),
+        ("multiclass", y_mc_tr, "s1s2_xgb_multiclass.joblib"),
+    ]:
+        p = BUNDLE_DIR / fname
+        if not p.exists():
+            print(f"Training {fname} on train_80pct...", flush=True)
+            if task == "binary":
+                spw = float((y_tr_t == 0).sum() / max(1, (y_tr_t == 1).sum()))
+                clf = xgb.XGBClassifier(
+                    n_estimators=220, learning_rate=0.045, max_depth=6, min_child_weight=5.0,
+                    subsample=0.80, colsample_bytree=0.70, scale_pos_weight=spw,
+                    objective="binary:logistic", tree_method="hist", device="cuda", n_jobs=-1, random_state=RANDOM_STATE,
+                ).fit(X_ts_tr, y_tr_t, verbose=False)
+            else:
+                sw = compute_sample_weight("balanced", y_tr_t)
+                clf = xgb.XGBClassifier(
+                    n_estimators=280, learning_rate=0.05, max_depth=5, min_child_weight=4.0,
+                    subsample=0.80, colsample_bytree=0.70, objective="multi:softprob", num_class=n_classes,
+                    tree_method="hist", device="cuda", n_jobs=-1, random_state=RANDOM_STATE,
+                ).fit(X_ts_tr, y_tr_t, sample_weight=sw, verbose=False)
+            joblib.dump(clf, p)
+
+    # 2. RBF-SVM (S1+S2 & Prithvi+S1+S2)
+    for feat_tag, X_mat in [("s1s2", X_ts_tr), ("prithvi", X_full_tr)]:
+        for task, y_tr_t in [("binary", y_bin_tr), ("multiclass", y_mc_tr)]:
+            p = BUNDLE_DIR / f"{feat_tag}_svm_{task}.joblib"
+            if not p.exists():
+                t_s = time.perf_counter()
+                print(f"Training {p.name} on train_80pct...", flush=True)
+                pipe = Pipeline([
+                    ("scaler", StandardScaler()),
+                    ("svc", SVC(C=3.0, gamma="scale", kernel="rbf", class_weight="balanced", probability=True, cache_size=1000, random_state=RANDOM_STATE)),
+                ])
+                pipe.fit(X_mat, y_tr_t)
+                joblib.dump(pipe, p)
+                print(f"  Saved {p.name} in {time.perf_counter() - t_s:.1f}s", flush=True)
+
+    # 3. Calibrated Prithvi-Embedding Fusion Head (enables Prithvi fusion with ALL temporal models)
+    for task, y_tr_t in [("binary", y_bin_tr), ("multiclass", y_mc_tr)]:
+        p = BUNDLE_DIR / f"prithvi_emb_head_{task}.joblib"
+        if not p.exists():
+            print(f"Training {p.name} on train_80pct Prithvi PCA embeddings...", flush=True)
+            if task == "binary":
+                clf = lgb.LGBMClassifier(
+                    n_estimators=220, learning_rate=0.04, num_leaves=31, max_depth=6,
+                    subsample=0.80, subsample_freq=1, colsample_bytree=0.75, class_weight="balanced",
+                    objective="binary", n_jobs=-1, random_state=RANDOM_STATE, verbose=-1,
+                ).fit(X_emb_pca_tr, y_tr_t)
+            else:
+                clf = lgb.LGBMClassifier(
+                    n_estimators=240, learning_rate=0.04, num_leaves=31, max_depth=6,
+                    subsample=0.80, subsample_freq=1, colsample_bytree=0.75, class_weight="balanced",
+                    objective="multiclass", num_class=n_classes, n_jobs=-1, random_state=RANDOM_STATE, verbose=-1,
+                ).fit(X_emb_pca_tr, y_tr_t)
+            joblib.dump(clf, p)
+
+    # 4. Remaining Temporal DL Models (TempCNN, 1D-ResNet, InceptionTime, BiGRU+Attn) on CUDA
+    for dl_name in ["tempcnn", "resnet1d", "inceptiontime", "bigru_attn"]:
+        for task, y_tr_t in [("binary", y_bin_tr), ("multiclass", y_mc_tr)]:
+            p = BUNDLE_DIR / f"s1s2_{dl_name}_{task}.pt"
+            if not p.exists():
+                t_d = time.perf_counter()
+                print(f"Training {p.name} on CUDA...", flush=True)
+                st_dict = _train_generic_dl_train80(
+                    dl_name, d["X_seq"][tr], y_tr_t, folds_tr, n_classes, task,
+                    d["elapsed_days"], device, seq_mean, seq_std,
+                )
+                torch.save(st_dict, p)
+                print(f"  Saved {p.name} in {time.perf_counter() - t_d:.1f}s", flush=True)
+
+    # 5. Precompute ALL Mandya GT points predictions via 80%-trained Prithvi+S1+S2 Ensemble
+    gt = d["gt"]
+    mandya_mask = (gt["district"] == "Mandya").to_numpy()
+    m_gt = gt.loc[mandya_mask].copy().reset_index(drop=True)
+    X_m_ts = d["X_ts"][mandya_mask]
+    X_m_emb = pca.transform(scaler.transform(d["X_emb"][mandya_mask])).astype(np.float32)
+    X_m_full = np.hstack([X_m_ts, X_m_emb])
+
+    p_xgb_b = joblib.load(BUNDLE_DIR / "prithvi_xgb_binary.joblib")
+    p_lgb_b = joblib.load(BUNDLE_DIR / "prithvi_lgb_binary.joblib")
+    p_xgb_m = joblib.load(BUNDLE_DIR / "prithvi_xgb_multiclass.joblib")
+    p_lgb_m = joblib.load(BUNDLE_DIR / "prithvi_lgb_multiclass.joblib")
+    for m_x in (p_xgb_b, p_xgb_m):
+        m_x.set_params(device="cpu", n_jobs=1)
+
+    wb = float(meta["prithvi_ens_w_xgb_binary"])
+    wm = float(meta["prithvi_ens_w_xgb_multiclass"])
+    thresh = float(meta["prithvi_bin_threshold"])
+
+    prob_bin = wb * p_xgb_b.predict_proba(X_m_full)[:, 1] + (1.0 - wb) * p_lgb_b.predict_proba(X_m_full)[:, 1]
+    prob_mc = wm * p_xgb_m.predict_proba(X_m_full) + (1.0 - wm) * p_lgb_m.predict_proba(X_m_full)
+    pred_mc_idx = np.argmax(prob_mc, axis=1)
+    pred_bin = (prob_bin >= thresh).astype(int)
+
+    mandya_pts = pd.DataFrame({
+        "sample_id": m_gt["sample_id"].to_numpy(dtype=int),
+        "true_crop": m_gt["crop_label"].to_numpy(),
+        "predicted_crop": [classes[int(i)] for i in pred_mc_idx],
+        "sugarcane_prob": np.round(prob_bin.astype(float), 4),
+        "is_sugarcane_pred": pred_bin,
+        "is_sugarcane_true": m_gt["is_sugarcane"].to_numpy(dtype=int),
+        "split": m_gt["split"].to_numpy(),
+        "fold_id": m_gt["fold_id"].to_numpy(dtype=int),
+        "season": m_gt["season"].to_numpy(),
+        "source_file": m_gt["source_file"].to_numpy(),
+        "lat": np.round(m_gt["lat"].to_numpy(dtype=float), 6),
+        "lon": np.round(m_gt["lon"].to_numpy(dtype=float), 6),
+        "area_ha": np.round(m_gt["area_m2"].to_numpy(dtype=float) / 10000.0, 3),
+    })
+    mandya_pts_path = METRICS_DIR / "mandya_points_predictions.parquet"
+    mandya_pts.to_parquet(mandya_pts_path, index=False)
+
+    meta["supported_models"] = [
+        "Ensemble (LightGBM + XGBoost)",
+        "LightGBM",
+        "XGBoost",
+        "RBF-SVM",
+        "TempCNN (1D-CNN)",
+        "1D-ResNet",
+        "InceptionTime",
+        "L-TAE (Temporal Attention)",
+        "BiGRU + Attention",
+        "TWDTW (Time-Weighted DTW)",
+    ]
+    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+    m_te = mandya_pts["split"] == "test_20pct"
+    te_oa = accuracy_score(mandya_pts.loc[m_te, "true_crop"], mandya_pts.loc[m_te, "predicted_crop"])
+    te_sc_f1 = f1_score(mandya_pts.loc[m_te, "is_sugarcane_true"], mandya_pts.loc[m_te, "is_sugarcane_pred"], zero_division=0)
+    print(
+        f"\nCompleted full 10-model bundle + Mandya points ({len(mandya_pts)} rows -> {mandya_pts_path.name}) in {time.perf_counter() - t0:.1f}s! "
+        f"Mandya Holdout 20% (n={int(m_te.sum())}): 24-Class OA={te_oa:.4f}, Binary Sugarcane F1={te_sc_f1:.4f}",
+        flush=True,
+    )
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Train 80%-split production models and evaluate locked 20% GT.")
+    parser.add_argument(
+        "--complete-bundle",
+        action="store_true",
+        help="Train missing 10-model bundle artifacts (SVM, S1+S2 XGB, 4 DL nets, Prithvi head) & Mandya points using existing GBDT/PCA.",
+    )
+    args = parser.parse_args()
+
     t0 = time.perf_counter()
     METRICS_DIR.mkdir(parents=True, exist_ok=True)
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
@@ -965,6 +1219,9 @@ def main() -> None:
     print(f"Using device: {device}", flush=True)
 
     d = load_v2_datasets()
+    if args.complete_bundle and (BUNDLE_DIR / "label_encoder.json").exists():
+        complete_bundle_and_mandya_points(d, device)
+        return
     tr, te = d["train_mask"], d["test_mask"]
     le = d["label_encoder"]
     classes = le.classes_.tolist()
@@ -1160,6 +1417,8 @@ def main() -> None:
     p1_pred_bin = (p1_bin["test_prob_ens"] >= p1_bin["thresh_bin"]).astype(int)
     plot_test20_confusion(y_mc_te, p1_pred_mc, y_bin_te, p1_pred_bin, classes, FIGURES_DIR / "fig_test20_confusion.png")
     plot_test20_per_crop_f1(per_crop_df, FIGURES_DIR / "fig_test20_per_crop_f1.png")
+
+    complete_bundle_and_mandya_points(d, device)
 
     print(f"\nCompleted production training & locked 20% evaluation in {time.perf_counter() - t0:.1f}s!", flush=True)
     print("\n=== LOCKED 20% GT HOLDOUT OVERALL METRICS ===")
