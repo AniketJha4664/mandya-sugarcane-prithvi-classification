@@ -48,9 +48,21 @@ MAPS_DIR = PROJECT_ROOT / "outputs" / "maps"
 DEPLOY_DIR = PROJECT_ROOT / "deploy_assets"
 BUNDLE_DIR = live_mod.BUNDLE_DIR
 TEST_20_GPKG = PROCESSED_DIR / "test_gt_20pct.gpkg"
+MANDYA_ALL_MODELS_PARQUET = DEPLOY_DIR / "mandya_all_models_predictions.parquet"
 MANDYA_PTS_PARQUET = METRICS_DIR / "mandya_points_predictions.parquet"
 DISTRICT_SHP = RAW_DIR / "District Boundary" / "District.shp"
 CLOUD_MODE_MSG = "Cloud CPU Mode: LightGBM, XGBoost, and TWDTW (S1/S2/S1+S2) active; enable local GPU for Prithvi-600M / CUDA DL"
+
+MODEL_KEY_MAP = {
+    "Prithvi-EO-2.0-600M + XGBoost": "prithvi_xgb",
+    "Prithvi-EO-2.0-600M + LightGBM": "prithvi_lgbm",
+    "1D-CNN (TempCNN)": "tempcnn",
+    "1D-ResNet (ResNet-18)": "resnet1d",
+    "L-TAE (Temporal Attention)": "ltae",
+    "TWDTW (Sentinel-1 Only: RVI + BR)": "twdtw_s1",
+    "TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI)": "twdtw_s2",
+    "TWDTW (Sentinel-1 + Sentinel-2 Combined)": "twdtw_s1s2",
+}
 
 st.set_page_config(
     page_title="Mandya Geo-AI Command Center",
@@ -327,10 +339,56 @@ def load_mandya_demo_presets() -> dict[str, dict[str, Any]]:
 
 
 @st.cache_data(show_spinner=False)
-def load_mandya_points_df() -> pd.DataFrame:
-    if not MANDYA_PTS_PARQUET.exists():
+def load_csv_cached(path_str: str) -> pd.DataFrame:
+    p = Path(path_str)
+    return pd.read_csv(p) if p.exists() else pd.DataFrame()
+
+
+@st.cache_data(show_spinner=False)
+def get_model_metrics(model_name: str) -> dict[str, Any]:
+    """Return exact locked 20% holdout metrics (OA, Macro-F1, Sugarcane F1, ROC-AUC, Kappa) for `model_name`."""
+    ov_df = load_csv_cached(str(METRICS_DIR / "test_20pct_overall_metrics.csv"))
+    if ov_df.empty:
+        raise FileNotFoundError("Missing outputs/metrics/test_20pct_overall_metrics.csv")
+    sub = ov_df[ov_df["model"] == model_name]
+    if sub.empty:
+        raise KeyError(f"Model '{model_name}' not found in test_20pct_overall_metrics.csv")
+    r_bin = sub[sub["task"] == "binary"].iloc[0]
+    r_mc = sub[sub["task"] == "multiclass"].iloc[0]
+    return {
+        "model": model_name,
+        "oa": float(r_mc["oa"]),
+        "bin_oa": float(r_bin["oa"]),
+        "macro_f1": float(r_mc["macro_f1"]),
+        "weighted_f1": float(r_mc["weighted_f1"]),
+        "kappa": float(r_mc["kappa"]),
+        "sugarcane_f1": float(r_bin["sugarcane_f1"]),
+        "sugarcane_recall": float(r_bin["sugarcane_recall"]),
+        "sugarcane_precision": float(r_bin["sugarcane_precision"]),
+        "roc_auc": float(r_bin["roc_auc"]),
+        "pr_auc": float(r_bin["pr_auc"]),
+        "mc_roc_auc": float(r_mc["roc_auc"]),
+        "mc_pr_auc": float(r_mc["pr_auc"]),
+    }
+
+
+@st.cache_data(show_spinner=False)
+def load_confusion_matrices_json() -> dict[str, Any]:
+    p = METRICS_DIR / "test_20pct_confusion_matrices.json"
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+
+
+@st.cache_data(show_spinner=False)
+def load_mandya_points_df(model_name: str = "Prithvi-EO-2.0-600M + XGBoost") -> pd.DataFrame:
+    src_p = MANDYA_ALL_MODELS_PARQUET if MANDYA_ALL_MODELS_PARQUET.exists() else MANDYA_PTS_PARQUET
+    if not src_p.exists():
         return pd.DataFrame()
-    df = pd.read_parquet(MANDYA_PTS_PARQUET)
+    df = pd.read_parquet(src_p)
+    mkey = MODEL_KEY_MAP.get(model_name)
+    if mkey and f"pred_{mkey}" in df.columns:
+        df["predicted_crop"] = df[f"pred_{mkey}"]
+        df["sugarcane_prob"] = df[f"prob_sc_{mkey}"]
+        df["is_sugarcane_pred"] = df[f"is_sc_{mkey}"]
     df["binary_label"] = np.where(df["is_sugarcane_pred"] == 1, "Sugarcane", "Other Cropland")
     df["split_badge"] = np.where(df["split"] == "test_20pct", "Holdout 20% GT", "Train 80%")
     df["sugarcane_pct"] = (df["sugarcane_prob"] * 100.0).round(1)
@@ -352,9 +410,8 @@ def load_mandya_boundary_geojson() -> dict[str, Any] | None:
 
 
 @st.cache_data(show_spinner=False)
-def load_csv_cached(path_str: str) -> pd.DataFrame:
-    p = Path(path_str)
-    return pd.read_csv(p) if p.exists() else pd.DataFrame()
+def _load_csv_unused_placeholder() -> None:
+    return None
 
 
 @st.cache_data(show_spinner=False)
@@ -600,11 +657,15 @@ def _set_target_coords(lat: float, lon: float, gt_hint: str | None = None) -> No
     st.session_state["selected_gt_hint"] = gt_hint
 
 
+ALL_MODEL_WIDGET_KEYS = ("sidebar_model_select", "cfg_model_tab1", "cfg_model_tab2", "cfg_model_tab3", "cfg_model_tab4")
+
+
 def _sync_model(source_key: str) -> None:
     val = st.session_state[source_key]
     st.session_state["model_choice"] = val
-    for k in ("sidebar_model_select", "cfg_model_tab1", "cfg_model_tab3"):
-        st.session_state[k] = val
+    for k in ALL_MODEL_WIDGET_KEYS:
+        if k != source_key:
+            st.session_state[k] = val
 
 
 def render_model_config_bar(prefix_key: str) -> str:
@@ -623,6 +684,9 @@ def render_model_config_bar(prefix_key: str) -> str:
     with c2:
         st.markdown(f"<div style='text-align:right;'><span class='active-badge'>Active: {badge_txt}</span></div>", unsafe_allow_html=True)
     st.markdown("</div>", unsafe_allow_html=True)
+    if st.session_state.get("_rendered_app_model") != st.session_state["model_choice"]:
+        st.session_state["_rendered_app_model"] = st.session_state["model_choice"]
+        st.rerun(scope="app")
     if not predictor.prithvi_available:
         st.info(CLOUD_MODE_MSG)
     return st.session_state["model_choice"]
@@ -860,14 +924,15 @@ def render_live_predictor_fragment(presets: dict[str, dict[str, Any]]) -> None:
 def render_mandya_map_fragment() -> None:
     from sklearn.metrics import accuracy_score, f1_score
 
-    st.markdown("### Mandya District — 60-FPS WebGL Binary & All-Crop Maps (All Classified Points)")
-    pts_df = load_mandya_points_df()
+    active_model = render_model_config_bar("tab2")
+    st.markdown(f"### Mandya District — 60-FPS WebGL Binary & All-Crop Maps (`{active_model}`)")
+    pts_df = load_mandya_points_df(active_model)
     boundary_gj = load_mandya_boundary_geojson()
     bundle_meta = json.loads((BUNDLE_DIR / "label_encoder.json").read_text(encoding="utf-8"))
     classes = bundle_meta["classes"]
 
     if pts_df.empty:
-        st.warning("Mandya points parquet missing. Run `python src/10_train_live_production.py --complete-bundle`.")
+        st.warning("Mandya points parquet missing. Run `python src/10_train_live_production.py`.")
         return
 
     f_c1, f_c2, f_c3 = st.columns([1.8, 1.1, 1.1])
@@ -906,14 +971,14 @@ def render_mandya_map_fragment() -> None:
     with m_left:
         st.markdown('<div class="panel-card" style="padding:10px;">', unsafe_allow_html=True)
         st.plotly_chart(
-            make_webgl_mandya_scatter_map(sub_df, True, boundary_gj, bin_raster, f"100m Binary Sugarcane vs. Others ({len(sub_df):,} pts)"),
+            make_webgl_mandya_scatter_map(sub_df, True, boundary_gj, bin_raster, f"Binary Sugarcane — {active_model} ({len(sub_df):,} pts)"),
             width="stretch",
         )
         st.markdown("</div>", unsafe_allow_html=True)
     with m_right:
         st.markdown('<div class="panel-card" style="padding:10px;">', unsafe_allow_html=True)
         st.plotly_chart(
-            make_webgl_mandya_scatter_map(sub_df, False, boundary_gj, mc_raster, f"100m All-Crop 24-Class Map ({len(sub_df):,} pts)"),
+            make_webgl_mandya_scatter_map(sub_df, False, boundary_gj, mc_raster, f"All-Crop 24-Class — {active_model} ({len(sub_df):,} pts)"),
             width="stretch",
         )
         st.markdown("</div>", unsafe_allow_html=True)
@@ -927,10 +992,10 @@ def render_mandya_map_fragment() -> None:
 
     mk1, mk2, mk3, mk4 = st.columns(4)
     for col_w, top_cls, lbl, val, sub in [
-        (mk1, "top-sky", "Total Mandya Points (All GT)", f"{tot_m:,}", f"Filtered on Map: {len(sub_df):,} pts"),
-        (mk2, "top-emerald", "Predicted Sugarcane", f"{sc_cnt:,}", f"{100.0 * sc_cnt / max(1, tot_m):.1f}% of Mandya Points"),
-        (mk3, "top-indigo", "Non-Sugarcane / Other Crops", f"{non_sc_cnt:,}", f"{100.0 * non_sc_cnt / max(1, tot_m):.1f}% of Mandya Points"),
-        (mk4, "top-gold", f"Mandya 20% Holdout (n={int(m_te.sum())})", f"OA {m_hold_oa * 100:.1f}%", f"Sugarcane F1: {m_hold_sc_f1:.3f}"),
+        (mk1, "top-sky", f"Total Mandya Points ({active_model})", f"{tot_m:,}", f"Filtered on Map: {len(sub_df):,} pts"),
+        (mk2, "top-emerald", "Predicted Sugarcane", f"{sc_cnt:,}", f"{100.0 * sc_cnt / max(1, tot_m):.1f}% ({active_model})"),
+        (mk3, "top-indigo", "Non-Sugarcane / Other Crops", f"{non_sc_cnt:,}", f"{100.0 * non_sc_cnt / max(1, tot_m):.1f}% ({active_model})"),
+        (mk4, "top-gold", f"Mandya 20% Holdout OA (n={int(m_te.sum())})", f"{m_hold_oa * 100:.1f}%", f"Sugarcane F1: {m_hold_sc_f1:.3f} | {active_model}"),
     ]:
         with col_w:
             st.markdown(f"<div class='kpi-card {top_cls}' style='min-height:105px;'><div class='kpi-label'>{lbl}</div><div class='kpi-value'>{val}</div><div class='kpi-sub'>{sub}</div></div>", unsafe_allow_html=True)
@@ -1118,25 +1183,24 @@ def render_batch_upload_fragment() -> None:
 
 @st.fragment
 def render_validation_dashboard_fragment() -> None:
-    st.markdown("### Locked 20% Holdout Ground-Truth Evaluation (N = 3,245 Untouched Polygons)")
+    active_model = render_model_config_bar("tab4")
+    st.markdown(f"### Locked 20% Holdout Ground-Truth Evaluation — `{active_model}` (N = 3,245 Untouched Polygons)")
     ov_df = load_csv_cached(str(METRICS_DIR / "test_20pct_overall_metrics.csv"))
     pc_df = load_csv_cached(str(METRICS_DIR / "test_20pct_per_crop_report.csv"))
     tw_df = load_csv_cached(str(METRICS_DIR / "twdtw_sensor_comparison.csv"))
+    cm_json = load_confusion_matrices_json()
     cm_path = METRICS_DIR / "test_20pct_confusion_matrix.csv"
     sp_df = load_csv_cached(str(METRICS_DIR / "gt_v2_split_summary.csv"))
 
     if not ov_df.empty:
-        top_name = "Prithvi-EO-2.0-600M + XGBoost" if "Prithvi-EO-2.0-600M + XGBoost" in ov_df["model"].values else ov_df["model"].iloc[0]
-        best_bin = ov_df[(ov_df["model"] == top_name) & (ov_df["task"] == "binary")].iloc[0]
-        best_mc = ov_df[(ov_df["model"] == top_name) & (ov_df["task"] == "multiclass")].iloc[0]
-
+        ms = get_model_metrics(active_model)
         k1, k2, k3, k4, k5 = st.columns(5)
         for col_w, top_cls, lbl, val, sub in [
-            (k1, "top-emerald", "Binary Sugarcane ROC-AUC", f"{best_bin['roc_auc']:.4f}", f"PR-AUC: {best_bin['pr_auc']:.4f}"),
-            (k2, "top-indigo", "Binary Sugarcane F1", f"{best_bin['sugarcane_f1']:.4f}", f"Recall: {best_bin['sugarcane_recall']:.4f}"),
-            (k3, "top-sky", "24-Class Holdout OA", f"{best_mc['oa']:.4f}", f"Weighted-F1: {best_mc['weighted_f1']:.4f}"),
-            (k4, "top-gold", "24-Class Macro-F1", f"{best_mc['macro_f1']:.4f}", f"OvR AUC: {best_mc['roc_auc']:.4f}"),
-            (k5, "top-magenta", "24-Class Cohen Kappa", f"{best_mc['kappa']:.4f}", "0 Spatial Block Leakage"),
+            (k1, "top-emerald", f"Binary Sugarcane ROC-AUC ({active_model})", f"{ms['roc_auc']:.4f}", f"PR-AUC: {ms['pr_auc']:.4f} | Bin OA: {ms['bin_oa']:.4f}"),
+            (k2, "top-indigo", f"Binary Sugarcane F1 ({active_model})", f"{ms['sugarcane_f1']:.4f}", f"Prec: {ms['sugarcane_precision']:.4f} | Rec: {ms['sugarcane_recall']:.4f}"),
+            (k3, "top-sky", f"24-Class Holdout OA ({active_model})", f"{ms['oa']:.4f}", f"Weighted-F1: {ms['weighted_f1']:.4f}"),
+            (k4, "top-gold", f"24-Class Macro-F1 ({active_model})", f"{ms['macro_f1']:.4f}", f"OvR ROC-AUC: {ms['mc_roc_auc']:.4f}"),
+            (k5, "top-magenta", f"24-Class Cohen Kappa ({active_model})", f"{ms['kappa']:.4f}", "0 Spatial Block Leakage"),
         ]:
             with col_w:
                 st.markdown(f"<div class='kpi-card {top_cls}' style='min-height:105px;'><div class='kpi-label'>{lbl}</div><div class='kpi-value'>{val}</div><div class='kpi-sub'>{sub}</div></div>", unsafe_allow_html=True)
@@ -1145,17 +1209,19 @@ def render_validation_dashboard_fragment() -> None:
     with ch_col1:
         if not pc_df.empty:
             p_models = pc_df["model"].unique().tolist()
-            m1_name = "Prithvi-EO-2.0-600M + XGBoost" if "Prithvi-EO-2.0-600M + XGBoost" in p_models else p_models[0]
-            m2_name = "L-TAE (Temporal Attention)" if "L-TAE (Temporal Attention)" in p_models else p_models[-1]
+            m1_name = active_model if active_model in p_models else p_models[0]
+            ref_name = "Prithvi-EO-2.0-600M + LightGBM" if m1_name != "Prithvi-EO-2.0-600M + LightGBM" else "Prithvi-EO-2.0-600M + XGBoost"
+            if ref_name not in p_models:
+                ref_name = p_models[0]
             m1 = pc_df[pc_df["model"] == m1_name]
-            m2 = pc_df[pc_df["model"] == m2_name].set_index("crop_label")
+            m2 = pc_df[pc_df["model"] == ref_name].set_index("crop_label")
             m1 = m1[~m1["crop_label"].isin(["MACRO_AVG", "WEIGHTED_AVG"])].sort_values("f1_score", ascending=True)
 
             fig_f1 = go.Figure()
             fig_f1.add_trace(go.Bar(y=m1["crop_label"], x=m1["f1_score"], name=m1_name, orientation="h", marker_color="#00C853", customdata=np.stack([m1["precision"], m1["recall"], m1["support"]], axis=-1), hovertemplate="<b>%{y}</b><br>F1: %{x:.3f}<br>Prec: %{customdata[0]:.3f} | Rec: %{customdata[1]:.3f} | n=%{customdata[2]}<extra></extra>"))
-            fig_f1.add_trace(go.Bar(y=m1["crop_label"], x=[float(m2.loc[c, "f1_score"]) for c in m1["crop_label"]], name=m2_name, orientation="h", marker_color="#4F46E5"))
+            fig_f1.add_trace(go.Bar(y=m1["crop_label"], x=[float(m2.loc[c, "f1_score"]) for c in m1["crop_label"]], name=f"Ref: {ref_name}", orientation="h", marker_color="#4F46E5"))
             fig_f1.update_layout(
-                barmode="group", title=dict(text="Per-Crop Holdout F1 Across All 24 Crop Classes", font=dict(size=14, color="#0F172A", family="Space Grotesk")),
+                barmode="group", title=dict(text=f"Per-Crop Holdout F1 — {m1_name}", font=dict(size=13.5, color="#0F172A", family="Space Grotesk")),
                 height=590, paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", margin=dict(l=10, r=20, t=52, b=30),
                 legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0, font=dict(color="#0F172A")),
                 xaxis=dict(range=[0, 1.05], gridcolor="#E2E8F0", title_text="F1-Score", tickfont=dict(color="#0F172A")),
@@ -1164,13 +1230,22 @@ def render_validation_dashboard_fragment() -> None:
             st.plotly_chart(fig_f1, width="stretch")
 
     with ch_col2:
-        if cm_path.exists():
+        matrices = cm_json.get("matrices", {})
+        cm_classes = cm_json.get("classes", [])
+        if active_model in matrices and cm_classes:
+            cm_vals = np.asarray(matrices[active_model], dtype=np.float64)
+            cm_cols, cm_rows = cm_classes, cm_classes
+        elif cm_path.exists():
             cm_df = pd.read_csv(cm_path, index_col=0)
             cm_vals = cm_df.to_numpy(dtype=np.float64)
+            cm_cols, cm_rows = cm_df.columns.tolist(), cm_df.index.tolist()
+        else:
+            cm_vals = None
+        if cm_vals is not None:
             cm_norm = cm_vals / np.maximum(cm_vals.sum(axis=1, keepdims=True), 1.0)
-            fig_cm = go.Figure(go.Heatmap(z=cm_norm, x=cm_df.columns.tolist(), y=cm_df.index.tolist(), customdata=cm_vals.astype(int), colorscale="Viridis", zmin=0.0, zmax=1.0, hovertemplate="True: <b>%{y}</b><br>Pred: <b>%{x}</b><br>Recall Share: %{z:.1%}<br>Count: %{customdata}<extra></extra>"))
+            fig_cm = go.Figure(go.Heatmap(z=cm_norm, x=cm_cols, y=cm_rows, customdata=cm_vals.astype(int), colorscale="Viridis", zmin=0.0, zmax=1.0, hovertemplate="True: <b>%{y}</b><br>Pred: <b>%{x}</b><br>Recall Share: %{z:.1%}<br>Count: %{customdata}<extra></extra>"))
             fig_cm.update_layout(
-                title=dict(text="Interactive 24-Class Row-Normalized Confusion Matrix", font=dict(size=14, color="#0F172A", family="Space Grotesk")),
+                title=dict(text=f"24-Class Holdout Confusion Matrix — {active_model}", font=dict(size=13.5, color="#0F172A", family="Space Grotesk")),
                 height=590, paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", margin=dict(l=10, r=20, t=52, b=80),
                 xaxis=dict(tickangle=-45, tickfont=dict(size=10, color="#0F172A"), title_text="Predicted Crop"),
                 yaxis=dict(autorange="reversed", tickfont=dict(size=10, color="#0F172A"), title_text="True Crop"),
@@ -1185,9 +1260,8 @@ def render_validation_dashboard_fragment() -> None:
         st.markdown("#### TWDTW Sensor Ablation (K=3 K-Medoids: S1 Only vs S2 Only vs S1+S2)")
         st.dataframe(tw_df, width="stretch", hide_index=True)
     if not pc_df.empty:
-        st.markdown("#### Detailed Per-Crop Classification Report")
-        model_sel = st.selectbox("Select Model", options=pc_df["model"].unique().tolist(), index=0, key="val_model_sel")
-        st.dataframe(pc_df[pc_df["model"] == model_sel].drop(columns=["model"]), width="stretch", hide_index=True)
+        st.markdown(f"#### Detailed Per-Crop Classification Report — `{active_model}`")
+        st.dataframe(pc_df[pc_df["model"] == active_model].drop(columns=["model"]), width="stretch", hide_index=True)
     if not sp_df.empty:
         with st.expander("View Strict 80% Train / 20% Holdout Dataset Distribution"):
             st.dataframe(sp_df, width="stretch", hide_index=True)
@@ -1204,9 +1278,10 @@ def main() -> None:
 
     if "model_choice" not in st.session_state or st.session_state["model_choice"] not in predictor.available_models:
         st.session_state["model_choice"] = predictor.available_models[0]
-    for mk in ("sidebar_model_select", "cfg_model_tab1", "cfg_model_tab3"):
+    for mk in ALL_MODEL_WIDGET_KEYS:
         if mk not in st.session_state or st.session_state[mk] not in predictor.available_models:
             st.session_state[mk] = st.session_state["model_choice"]
+    st.session_state["_rendered_app_model"] = st.session_state["model_choice"]
 
     if "selected_lat" not in st.session_state:
         st.session_state["selected_lat"] = presets["Sugarcane"]["lat"]
