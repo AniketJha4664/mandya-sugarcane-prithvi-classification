@@ -350,6 +350,25 @@ def get_model_metrics(model_name: str) -> dict[str, Any]:
     }
 
 
+@st.cache_data(ttl=5, show_spinner=False)
+def get_grouped_6class_metrics(model_name: str) -> dict[str, Any]:
+    """Return exact locked 20% holdout 6-Class Major Crop Group metrics for `model_name`."""
+    df6 = pd.read_csv(METRICS_DIR / "test_20pct_grouped_6class_metrics.csv")
+    sub = df6[df6["model"] == model_name]
+    if sub.empty:
+        raise ValueError(f"Model '{model_name}' not found in test_20pct_grouped_6class_metrics.csv")
+    r = sub.iloc[0]
+    return {
+        "oa_6class": float(r["oa_6class"]),
+        "macro_f1_6class": float(r["macro_f1_6class"]),
+        "weighted_f1_6class": float(r["weighted_f1_6class"]),
+        "macro_precision_6class": float(r["macro_precision_6class"]),
+        "macro_recall_6class": float(r["macro_recall_6class"]),
+        "kappa_6class": float(r["kappa_6class"]),
+        "sugarcane_f1_6class": float(r["sugarcane_f1_6class"]),
+    }
+
+
 @st.cache_data(show_spinner=False)
 def load_confusion_matrices_json() -> dict[str, Any]:
     p = METRICS_DIR / "test_20pct_confusion_matrices.json"
@@ -862,14 +881,40 @@ def render_validation_dashboard_fragment() -> None:
 
     if not ov_df.empty:
         ms = get_model_metrics(active_model)
+        ms6 = get_grouped_6class_metrics(active_model)
+        eval_scope = st.radio(
+            "Evaluation Granularity",
+            options=["Binary (Sugarcane vs. Others)", "6-Class Major Crops", "24-Class Fine-Grained"],
+            index=0,
+            horizontal=True,
+            key="eval_granularity_toggle",
+        )
         k1, k2, k3, k4, k5 = st.columns(5)
-        for col_w, top_cls, lbl, val, sub in [
-            (k1, "top-emerald", f"Binary OA ({active_model})", f"{ms['bin_oa']:.4f}", f"ROC-AUC: {ms['roc_auc']:.4f} | PR-AUC: {ms['pr_auc']:.4f}"),
-            (k2, "top-indigo", f"Binary Sugarcane F1 ({active_model})", f"{ms['sugarcane_f1']:.4f}", f"Prec: {ms['sugarcane_precision']:.4f} | Rec: {ms['sugarcane_recall']:.4f}"),
-            (k3, "top-sky", f"Multiclass OA ({active_model})", f"{ms['oa']:.4f}", f"Weighted-F1: {ms['weighted_f1']:.4f}"),
-            (k4, "top-gold", f"24-Class Macro-F1 ({active_model})", f"{ms['macro_f1']:.4f}", f"OvR ROC-AUC: {ms['mc_roc_auc']:.4f}"),
-            (k5, "top-magenta", f"24-Class Cohen Kappa ({active_model})", f"{ms['kappa']:.4f}", "0 Spatial Block Leakage"),
-        ]:
+        if eval_scope == "Binary (Sugarcane vs. Others)":
+            cards = [
+                (k1, "top-emerald", f"Binary OA ({active_model})", f"{ms['bin_oa']:.4f}", f"ROC-AUC: {ms['roc_auc']:.4f} | PR-AUC: {ms['pr_auc']:.4f}"),
+                (k2, "top-indigo", f"Binary Sugarcane F1 ({active_model})", f"{ms['sugarcane_f1']:.4f}", f"Prec: {ms['sugarcane_precision']:.4f} | Rec: {ms['sugarcane_recall']:.4f}"),
+                (k3, "top-sky", f"6-Class Major Crops OA ({active_model})", f"{ms6['oa_6class']:.4f}", f"6-Class Macro-F1: {ms6['macro_f1_6class']:.4f}"),
+                (k4, "top-gold", f"24-Class Holdout OA ({active_model})", f"{ms['oa']:.4f}", f"Macro-F1: {ms['macro_f1']:.4f}"),
+                (k5, "top-magenta", f"Binary Kappa ({active_model})", f"{ms['kappa']:.4f}", "0 Spatial Block Leakage"),
+            ]
+        elif eval_scope == "6-Class Major Crops":
+            cards = [
+                (k1, "top-emerald", f"6-Class Major Crops OA ({active_model})", f"{ms6['oa_6class']:.4f}", f"Weighted-F1: {ms6['weighted_f1_6class']:.4f}"),
+                (k2, "top-indigo", f"6-Class Macro-F1 ({active_model})", f"{ms6['macro_f1_6class']:.4f}", f"Sugarcane F1: {ms6['sugarcane_f1_6class']:.4f}"),
+                (k3, "top-sky", f"6-Class Macro Precision ({active_model})", f"{ms6['macro_precision_6class']:.4f}", "Sugarcane, Paddy, Maize, Ragi, Cotton, Other"),
+                (k4, "top-gold", f"6-Class Macro Recall ({active_model})", f"{ms6['macro_recall_6class']:.4f}", "Strict 20% Holdout (N=3,245)"),
+                (k5, "top-magenta", f"6-Class Cohen Kappa ({active_model})", f"{ms6['kappa_6class']:.4f}", "0 Spatial Block Leakage"),
+            ]
+        else:
+            cards = [
+                (k1, "top-emerald", f"24-Class Holdout OA ({active_model})", f"{ms['oa']:.4f}", f"Weighted-F1: {ms['weighted_f1']:.4f}"),
+                (k2, "top-indigo", f"24-Class Macro-F1 ({active_model})", f"{ms['macro_f1']:.4f}", f"OvR ROC-AUC: {ms['mc_roc_auc']:.4f}"),
+                (k3, "top-sky", f"24-Class Sugarcane F1 ({active_model})", f"{ms['sugarcane_f1']:.4f}", f"Prec: {ms['sugarcane_precision']:.4f} | Rec: {ms['sugarcane_recall']:.4f}"),
+                (k4, "top-gold", f"Binary Sugarcane OA ({active_model})", f"{ms['bin_oa']:.4f}", f"ROC-AUC: {ms['roc_auc']:.4f}"),
+                (k5, "top-magenta", f"24-Class Cohen Kappa ({active_model})", f"{ms['kappa']:.4f}", "0 Spatial Block Leakage"),
+            ]
+        for col_w, top_cls, lbl, val, sub in cards:
             with col_w:
                 st.markdown(f"<div class='kpi-card {top_cls}' style='min-height:105px;'><div class='kpi-label'>{lbl}</div><div class='kpi-value'>{val}</div><div class='kpi-sub'>{sub}</div></div>", unsafe_allow_html=True)
 
