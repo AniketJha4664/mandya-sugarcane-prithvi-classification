@@ -50,7 +50,7 @@ BUNDLE_DIR = live_mod.BUNDLE_DIR
 TEST_20_GPKG = PROCESSED_DIR / "test_gt_20pct.gpkg"
 MANDYA_PTS_PARQUET = METRICS_DIR / "mandya_points_predictions.parquet"
 DISTRICT_SHP = RAW_DIR / "District Boundary" / "District.shp"
-CLOUD_MODE_MSG = "Cloud CPU Mode: LightGBM, XGBoost, RBF-SVM, TWDTW active; enable local GPU for Prithvi-600M"
+CLOUD_MODE_MSG = "Cloud CPU Mode: LightGBM, XGBoost, and TWDTW (S1/S2/S1+S2) active; enable local GPU for Prithvi-600M / CUDA DL"
 
 st.set_page_config(
     page_title="Mandya Geo-AI Command Center",
@@ -274,34 +274,22 @@ def warm_prithvi_backbone() -> str:
 
 
 @st.cache_resource(show_spinner=False)
-def warm_model_artifact(model_name: str, use_prithvi: bool) -> bool:
-    """Lazy-cache individual model weights on demand via st.cache_resource."""
+def warm_model_artifact(model_name: str) -> bool:
+    """Lazy-cache individual model weights cleanly for the selected MODEL_REGISTRY option."""
     predictor = get_cached_predictor()
-    if not predictor.prithvi_available:
-        use_prithvi = False
-    if model_name in {"Ensemble (LightGBM + XGBoost)", "LightGBM", "XGBoost", "RBF-SVM"}:
-        prefix = "prithvi" if use_prithvi else "s1s2"
-        if model_name == "Ensemble (LightGBM + XGBoost)":
-            for fn in (f"{prefix}_xgb_binary.joblib", f"{prefix}_lgb_binary.joblib", f"{prefix}_xgb_multiclass.joblib", f"{prefix}_lgb_multiclass.joblib"):
-                predictor._get_sklearn_model(fn)
-        elif model_name == "LightGBM":
-            predictor._get_sklearn_model(f"{prefix}_lgb_binary.joblib")
-            predictor._get_sklearn_model(f"{prefix}_lgb_multiclass.joblib")
-        elif model_name == "XGBoost":
-            predictor._get_sklearn_model(f"{prefix}_xgb_binary.joblib")
-            predictor._get_sklearn_model(f"{prefix}_xgb_multiclass.joblib")
-        else:
-            predictor._get_sklearn_model(f"{prefix}_svm_binary.joblib")
-            predictor._get_sklearn_model(f"{prefix}_svm_multiclass.joblib")
-    elif model_name != "TWDTW (Time-Weighted DTW)" and predictor.dl_available:
-        dl_arch = live_mod.DL_NAME_MAP[model_name]
-        predictor._get_dl_model(dl_arch, "binary")
-        predictor._get_dl_model(dl_arch, "multiclass")
-    if use_prithvi:
-        predictor._get_sklearn_model("prithvi_scaler.joblib")
-        predictor._get_sklearn_model("prithvi_pca.joblib")
-        predictor._get_sklearn_model("prithvi_emb_head_binary.joblib")
-        predictor._get_sklearn_model("prithvi_emb_head_multiclass.joblib")
+    spec = live_mod.MODEL_SPECS[model_name]
+    if spec["kind"] == "prithvi_gbdt":
+        gk = spec["gbdt"]
+        for f in range(predictor.n_folds):
+            predictor._get_sklearn_model(f"prithvi_scaler_fold{f}.joblib")
+            predictor._get_sklearn_model(f"prithvi_pca_fold{f}.joblib")
+            predictor._get_sklearn_model(f"prithvi_{gk}_binary_fold{f}.joblib")
+            predictor._get_sklearn_model(f"prithvi_{gk}_multiclass_fold{f}.joblib")
+    elif spec["kind"] == "dl":
+        predictor._get_dl_fold_models(spec["arch"], "binary")
+        predictor._get_dl_fold_models(spec["arch"], "multiclass")
+    else:
+        predictor._get_twdtw_ref(spec["ref_file"])
     return True
 
 
@@ -370,8 +358,8 @@ def load_csv_cached(path_str: str) -> pd.DataFrame:
 
 
 @st.cache_data(show_spinner=False)
-def raster_to_webgl_data_uri(tif_path_str: str, is_binary: bool, classes: list[str]) -> tuple[str, list[list[float]]]:
-    """Reproject EPSG:32643 classified GeoTIFF to base64 RGBA PNG URI + Leaflet/Mapbox 4-corner coords."""
+def raster_to_webgl_data_uri(tif_path_str: str, is_binary: bool, classes: list[str], max_dim: int = 1024) -> tuple[str, list[list[float]]]:
+    """Reproject EPSG:32643 30m GeoTIFF to compact WebGL RGBA PNG URI (full .tif stays on Download button)."""
     from PIL import Image
     import rasterio
     from rasterio.warp import Resampling, calculate_default_transform, reproject
@@ -379,6 +367,12 @@ def raster_to_webgl_data_uri(tif_path_str: str, is_binary: bool, classes: list[s
     with rasterio.open(tif_path_str) as src:
         dst_crs = "EPSG:4326"
         transform, width, height = calculate_default_transform(src.crs, dst_crs, src.width, src.height, *src.bounds)
+        if max(width, height) > max_dim:
+            scale = max_dim / max(width, height)
+            new_w = max(64, int(round(width * scale)))
+            new_h = max(64, int(round(height * scale)))
+            transform = transform * rasterio.Affine.scale(width / new_w, height / new_h)
+            width, height = new_w, new_h
         dst_arr = np.full((height, width), 255, dtype=np.uint8)
         reproject(
             source=rasterio.band(src, 1), destination=dst_arr,
@@ -389,20 +383,37 @@ def raster_to_webgl_data_uri(tif_path_str: str, is_binary: bool, classes: list[s
 
     rgba = np.zeros((height, width, 4), dtype=np.uint8)
     if is_binary:
-        rgba[dst_arr == 0] = [79, 70, 229, 130]     # Deep Indigo non-sugarcane
-        rgba[dst_arr == 1] = [0, 200, 83, 210]      # Electric Emerald sugarcane
+        rgba[dst_arr == 0] = [79, 70, 229, 130]
+        rgba[dst_arr == 1] = [0, 200, 83, 210]
     else:
         for idx, cname in enumerate(classes):
             hx = CROP_BADGE_COLORS.get(cname, "#64748B").lstrip("#")
-            r, g, b = int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
-            rgba[dst_arr == idx] = [r, g, b, 175]
+            rgba[dst_arr == idx] = [int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16), 175]
 
     buf = io.BytesIO()
     Image.fromarray(rgba, mode="RGBA").save(buf, format="PNG", optimize=True)
     uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-    # Plotly map_layers image expects [top-left, top-right, bottom-right, bottom-left] in [lon, lat]
     coords_4 = [[float(left), float(top)], [float(right), float(top)], [float(right), float(bottom)], [float(left), float(bottom)]]
     return uri, coords_4
+
+
+@st.cache_data(show_spinner=False)
+def read_geotiff_meta(tif_path_str: str) -> dict[str, Any]:
+    import rasterio
+
+    p = Path(tif_path_str)
+    with rasterio.open(p) as src:
+        arr = src.read(1)
+        valid_px = int((arr != (src.nodata if src.nodata is not None else 255)).sum())
+        res_x, res_y = abs(float(src.res[0])), abs(float(src.res[1]))
+        return {
+            "crs": str(src.crs),
+            "width": int(src.width),
+            "height": int(src.height),
+            "res_m": f"{res_x:.0f}m x {res_y:.0f}m",
+            "valid_px": valid_px,
+            "size_mb": round(p.stat().st_size / (1024 * 1024), 2),
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -596,44 +607,25 @@ def _sync_model(source_key: str) -> None:
         st.session_state[k] = val
 
 
-def _sync_prithvi(source_key: str) -> None:
-    val = bool(st.session_state[source_key])
-    st.session_state["use_prithvi"] = val
-    for k in ("sidebar_prithvi_toggle", "cfg_prithvi_tab1", "cfg_prithvi_tab3"):
-        st.session_state[k] = val
-
-
-def render_model_config_bar(prefix_key: str) -> tuple[str, bool]:
+def render_model_config_bar(prefix_key: str) -> str:
     predictor = get_cached_predictor()
     avail = predictor.available_models
-    prithvi_ok = predictor.prithvi_available
-
     active_model = st.session_state["model_choice"]
     if active_model not in avail:
         active_model = avail[0]
-    active_prithvi = bool(st.session_state["use_prithvi"]) and prithvi_ok
-    badge_txt = f"{active_model} + Prithvi-EO-2.0-600M-TL" if active_prithvi else f"{active_model} (S1 + S2 Only)"
+    badge_txt = live_mod.MODEL_SPECS[active_model]["badge"]
     m_key = f"cfg_model_{prefix_key}"
-    p_key = f"cfg_prithvi_{prefix_key}"
 
     st.markdown('<div class="config-bar">', unsafe_allow_html=True)
-    c1, c2, c3 = st.columns([1.4, 1.2, 1.2], vertical_alignment="center")
+    c1, c2 = st.columns([1.45, 1.55], vertical_alignment="center")
     with c1:
-        st.selectbox("Model Architecture", options=avail, key=m_key, on_change=_sync_model, args=(m_key,))
+        st.selectbox("Select Model (6 Core / 8 Pipelines)", options=avail, key=m_key, on_change=_sync_model, args=(m_key,))
     with c2:
-        st.toggle(
-            "Enable Prithvi-EO-2.0-600M-TL Fusion",
-            key=p_key,
-            disabled=not prithvi_ok,
-            on_change=_sync_prithvi,
-            args=(p_key,),
-        )
-    with c3:
         st.markdown(f"<div style='text-align:right;'><span class='active-badge'>Active: {badge_txt}</span></div>", unsafe_allow_html=True)
     st.markdown("</div>", unsafe_allow_html=True)
-    if not prithvi_ok:
+    if not predictor.prithvi_available:
         st.info(CLOUD_MODE_MSG)
-    return st.session_state["model_choice"], active_prithvi
+    return st.session_state["model_choice"]
 
 
 # ---------------------------------------------------------------------------
@@ -648,7 +640,8 @@ def render_live_predictor_fragment(presets: dict[str, dict[str, Any]]) -> None:
     from streamlit_folium import st_folium
 
     predictor = get_cached_predictor()
-    active_model, active_prithvi = render_model_config_bar("tab1")
+    active_model = render_model_config_bar("tab1")
+    need_prithvi = bool(live_mod.MODEL_SPECS[active_model]["requires_prithvi"])
 
     left_col, right_col = st.columns([1.02, 1.18], gap="large")
     with left_col:
@@ -718,26 +711,27 @@ def render_live_predictor_fragment(presets: dict[str, dict[str, Any]]) -> None:
                     def _step_log(msg: str) -> None:
                         status.write(f"• {msg}")
 
-                    if active_prithvi:
-                        _step_log("Ensuring Prithvi-EO-2.0-600M-TL backbone is warm...")
+                    fetch_p = bool(predictor.prithvi_available and gee_ok)
+                    if fetch_p:
+                        _step_log("Ensuring Prithvi-EO-2.0-600M-TL CUDA backbone is warm...")
                         warm_prithvi_backbone()
-                    warm_model_artifact(active_model, active_prithvi)
+                    warm_model_artifact(active_model)
 
                     t_live0 = time.perf_counter()
                     if gee_ok:
                         feat_bundle = predictor.fetch_features_for_geometry(
                             Point(cur_key[1], cur_key[0]),
                             start_date=cur_key[2], end_date=cur_key[3],
-                            fetch_prithvi=active_prithvi, progress_callback=_step_log,
+                            fetch_prithvi=fetch_p, progress_callback=_step_log,
                         )
                     else:
                         _step_log("GEE secrets not configured; matching nearest Mandya field in deploy_assets/mandya_gt_timeseries.parquet...")
                         feat_bundle = predictor.fetch_precomputed_mandya_features(
                             cur_key[0], cur_key[1], start_date=cur_key[2], end_date=cur_key[3]
                         )
-                    _step_log(f"Running {active_model}" + (" + Prithvi-EO-2.0-600M-TL..." if active_prithvi else " (S1 + S2)..."))
-                    result = predictor.predict_from_features(
-                        feat_bundle, model_name=active_model, use_prithvi=active_prithvi, total_elapsed_override=time.perf_counter() - t_live0
+                    _step_log(f"Running {active_model}...")
+                    result = predictor.predict_with_model(
+                        feat_bundle, model_name=active_model, total_elapsed_override=time.perf_counter() - t_live0
                     )
                     if feat_bundle.get("source") == "precomputed_mandya_fallback":
                         loc_m = feat_bundle["location"]
@@ -748,7 +742,7 @@ def render_live_predictor_fragment(presets: dict[str, dict[str, Any]]) -> None:
                         result["gt_hint"] = st.session_state.get("selected_gt_hint")
                     st.session_state["cached_point_features"] = feat_bundle
                     st.session_state["cached_point_key"] = cur_key
-                    st.session_state["last_eval_sig"] = (cur_key, active_model, active_prithvi)
+                    st.session_state["last_eval_sig"] = (cur_key, active_model)
                     st.session_state["prediction_result"] = result
                     st.session_state["compare_rows_cache"] = None
                     status.update(label=f"Analysis Complete — {result['predicted_crop']} ({result['latency_sec']['total']:.2f}s)", state="complete", expanded=False)
@@ -758,23 +752,27 @@ def render_live_predictor_fragment(presets: dict[str, dict[str, Any]]) -> None:
         elif (
             st.session_state.get("cached_point_features") is not None
             and st.session_state.get("cached_point_key") == cur_key
-            and st.session_state.get("last_eval_sig") != (cur_key, active_model, active_prithvi)
+            and st.session_state.get("last_eval_sig") != (cur_key, active_model)
         ):
-            # Instantaneous (<0.2s) local re-prediction when model or Prithvi toggle changes
+            # Re-run fresh from cached satellite features whenever model dropdown changes (zero stale result!)
             try:
                 feat_b = st.session_state["cached_point_features"]
-                if active_prithvi and feat_b.get("emb") is None:
+                if need_prithvi and feat_b.get("emb") is None:
                     with st.spinner("Fetching 6-band Prithvi chip & CUDA embeddings..."):
                         warm_prithvi_backbone()
                         feat_b = predictor.ensure_prithvi_in_features(feat_b)
                         st.session_state["cached_point_features"] = feat_b
-                warm_model_artifact(active_model, active_prithvi)
-                re_res = predictor.predict_from_features(feat_b, model_name=active_model, use_prithvi=active_prithvi)
-                re_res["gt_hint"] = st.session_state.get("selected_gt_hint")
+                warm_model_artifact(active_model)
+                re_res = predictor.predict_with_model(feat_b, model_name=active_model)
+                if feat_b.get("source") == "precomputed_mandya_fallback":
+                    loc_m = feat_b["location"]
+                    re_res["gt_hint"] = f"Cloud Preset/Nearest Mandya GT (sample_id={loc_m['sample_id']}, True: {loc_m['matched_gt_crop']})"
+                else:
+                    re_res["gt_hint"] = st.session_state.get("selected_gt_hint")
                 st.session_state["prediction_result"] = re_res
-                st.session_state["last_eval_sig"] = (cur_key, active_model, active_prithvi)
+                st.session_state["last_eval_sig"] = (cur_key, active_model)
             except Exception as exc:
-                st.error(f"Auto re-prediction error: {exc}")
+                st.error(f"Model switch inference error: {exc}")
 
     with right_col:
         st.markdown("### 2. Live Classification & Phenology Output")
@@ -785,8 +783,8 @@ def render_live_predictor_fragment(presets: dict[str, dict[str, Any]]) -> None:
                 <div class="panel-card">
                     <h4 style="margin-top:0; color:#0F172A;">Geo-AI Inference Ready</h4>
                     <p style="color:#334155; margin-bottom:0;">
-                        Select any of the <b>10 Models</b> + <b>Prithvi-EO-2.0-600M Toggle</b>, click a Mandya Holdout Preset
-                        or map coordinate, and press <b>Run Live Satellite Prediction</b>. Switching models updates instantaneously from cached satellite features.
+                        Choose any of the <b>8 Model Pipelines</b> (Prithvi+XGBoost, Prithvi+LightGBM, 1D-CNN, 1D-ResNet, L-TAE, TWDTW S1/S2/S1+S2),
+                        click a Mandya Holdout Preset or map coordinate, and press <b>Run Live Satellite Prediction</b>.
                     </p>
                 </div>
                 """,
@@ -843,21 +841,19 @@ def render_live_predictor_fragment(presets: dict[str, dict[str, Any]]) -> None:
 
             cached_feat = st.session_state.get("cached_point_features")
             if cached_feat is not None:
-                with st.expander("Compare All 10 Models on This Point", expanded=False):
-                    if st.button("Run All 10 Models Comparison", key="btn_compare_all_10"):
-                        with st.spinner("Scoring all 10 models on cached satellite features..."):
-                            if active_prithvi and cached_feat.get("emb") is None:
+                n_avail = len(predictor.available_models)
+                with st.expander(f"Compare All {n_avail} Models on This Point", expanded=False):
+                    if st.button(f"Run All {n_avail} Models Comparison", key="btn_compare_all"):
+                        with st.spinner(f"Scoring all {n_avail} models on cached satellite features..."):
+                            if predictor.prithvi_available and cached_feat.get("emb") is None and has_gee_ready_cached():
                                 warm_prithvi_backbone()
                                 cached_feat = predictor.ensure_prithvi_in_features(cached_feat)
                                 st.session_state["cached_point_features"] = cached_feat
-                            st.session_state["compare_rows_cache"] = (
-                                active_prithvi,
-                                predictor.compare_all_models_from_features(cached_feat, use_prithvi=active_prithvi),
-                            )
+                            st.session_state["compare_rows_cache"] = predictor.compare_all_models_from_features(cached_feat)
                     cmp_cache = st.session_state.get("compare_rows_cache")
                     if cmp_cache is not None:
-                        st.caption(f"Showing all 10 models (`use_prithvi={cmp_cache[0]}`):")
-                        st.dataframe(pd.DataFrame(cmp_cache[1]), width="stretch", hide_index=True)
+                        st.caption(f"Side-by-side predictions across all {len(cmp_cache)} registered models:")
+                        st.dataframe(pd.DataFrame(cmp_cache), width="stretch", hide_index=True)
 
 
 @st.fragment
@@ -885,7 +881,7 @@ def render_mandya_map_fragment() -> None:
         crop_opts = ["All Crops"] + sorted(pts_df["predicted_crop"].unique().tolist())
         specific_crop = st.selectbox("Filter by Specific Crop", options=crop_opts, index=0, key="mandya_crop_filter")
     with f_c3:
-        show_raster = st.toggle("Overlay 250m Classification Raster", value=True, key="mandya_show_raster")
+        show_raster = st.toggle("Overlay 100m Classification Raster", value=True, key="mandya_show_raster")
 
     sub_df = pts_df
     if filter_pill == "Sugarcane Only":
@@ -897,12 +893,12 @@ def render_mandya_map_fragment() -> None:
     if specific_crop != "All Crops":
         sub_df = sub_df[sub_df["predicted_crop"] == specific_crop]
 
-    bin_tif = MAPS_DIR / "mandya_sugarcane_binary.tif"
+    bin_tif = MAPS_DIR / "mandya_sugarcane_binary_100m.tif"
     if not bin_tif.exists():
-        bin_tif = DEPLOY_DIR / "mandya_sugarcane_binary.tif"
-    mc_tif = MAPS_DIR / "mandya_multicrop.tif"
+        bin_tif = DEPLOY_DIR / "mandya_sugarcane_binary_100m.tif"
+    mc_tif = MAPS_DIR / "mandya_multicrop_100m.tif"
     if not mc_tif.exists():
-        mc_tif = DEPLOY_DIR / "mandya_multicrop.tif"
+        mc_tif = DEPLOY_DIR / "mandya_multicrop_100m.tif"
     bin_raster = raster_to_webgl_data_uri(str(bin_tif), True, classes) if (show_raster and bin_tif.exists()) else None
     mc_raster = raster_to_webgl_data_uri(str(mc_tif), False, classes) if (show_raster and mc_tif.exists()) else None
 
@@ -910,14 +906,14 @@ def render_mandya_map_fragment() -> None:
     with m_left:
         st.markdown('<div class="panel-card" style="padding:10px;">', unsafe_allow_html=True)
         st.plotly_chart(
-            make_webgl_mandya_scatter_map(sub_df, True, boundary_gj, bin_raster, f"Binary Sugarcane vs. Others ({len(sub_df):,} pts)"),
+            make_webgl_mandya_scatter_map(sub_df, True, boundary_gj, bin_raster, f"100m Binary Sugarcane vs. Others ({len(sub_df):,} pts)"),
             width="stretch",
         )
         st.markdown("</div>", unsafe_allow_html=True)
     with m_right:
         st.markdown('<div class="panel-card" style="padding:10px;">', unsafe_allow_html=True)
         st.plotly_chart(
-            make_webgl_mandya_scatter_map(sub_df, False, boundary_gj, mc_raster, f"All-Crop 24-Class View ({len(sub_df):,} pts)"),
+            make_webgl_mandya_scatter_map(sub_df, False, boundary_gj, mc_raster, f"100m All-Crop 24-Class Map ({len(sub_df):,} pts)"),
             width="stretch",
         )
         st.markdown("</div>", unsafe_allow_html=True)
@@ -939,38 +935,50 @@ def render_mandya_map_fragment() -> None:
         with col_w:
             st.markdown(f"<div class='kpi-card {top_cls}' style='min-height:105px;'><div class='kpi-label'>{lbl}</div><div class='kpi-value'>{val}</div><div class='kpi-sub'>{sub}</div></div>", unsafe_allow_html=True)
 
-    st.markdown("#### Cartographic Maps (Fast Web Previews + 300-DPI Full Downloads)")
-    prev_bin = MAPS_DIR / "web_preview_binary.webp"
-    prev_mc = MAPS_DIR / "web_preview_multicrop.webp"
-    full_bin = MAPS_DIR / "mandya_binary_points_map.png"
-    full_mc = MAPS_DIR / "mandya_multicrop_points_map.png"
-
-    p_left, p_right = st.columns(2, gap="large")
-    with p_left:
-        show_p_b = prev_bin if prev_bin.exists() else full_bin
-        if show_p_b.exists():
-            st.image(str(show_p_b), caption="Mandya Binary Sugarcane + All GT Points", width="stretch")
-        if full_bin.exists():
-            st.download_button("Download 300-DPI Binary Points PNG", data=full_bin.read_bytes(), file_name="mandya_binary_points_map.png", mime="image/png", width="stretch")
-    with p_right:
-        show_p_m = prev_mc if prev_mc.exists() else full_mc
-        if show_p_m.exists():
-            st.image(str(show_p_m), caption="Mandya All-Crop Multi-Class + All GT Points", width="stretch")
-        if full_mc.exists():
-            st.download_button("Download 300-DPI All-Crop Points PNG", data=full_mc.read_bytes(), file_name="mandya_multicrop_points_map.png", mime="image/png", width="stretch")
+    st.markdown("#### Final 100m Georeferenced GeoTIFF Deliverables (`.tif`, QGIS / ArcGIS Colormap Embedded)")
+    t_left, t_right = st.columns(2, gap="large")
+    with t_left:
+        if bin_tif.exists():
+            bm = read_geotiff_meta(str(bin_tif))
+            st.markdown(
+                f"""
+                <div class="panel-card">
+                    <h4 style="margin-top:0; color:#0F172A;">Binary Sugarcane 100m GeoTIFF</h4>
+                    <div class="kpi-sub"><b>CRS:</b> {bm['crs']} &bull; <b>Resolution:</b> {bm['res_m']} (1.0 ha/px)</div>
+                    <div class="kpi-sub"><b>Grid:</b> {bm['width']} &times; {bm['height']} px &bull; <b>Valid Ag Pixels:</b> {bm['valid_px']:,} ({bm['valid_px']*1.0:,.0f} ha)</div>
+                    <div class="kpi-sub"><b>Encoding:</b> LZW uint8 (1=Sugarcane, 0=Other Ag, 255=NoData) &bull; <b>Size:</b> {bm['size_mb']} MB</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            st.download_button("Download Binary 100m GeoTIFF (.tif)", data=bin_tif.read_bytes(), file_name="mandya_sugarcane_binary_100m.tif", mime="image/tiff", width="stretch")
+    with t_right:
+        if mc_tif.exists():
+            mm = read_geotiff_meta(str(mc_tif))
+            st.markdown(
+                f"""
+                <div class="panel-card">
+                    <h4 style="margin-top:0; color:#0F172A;">All-Crop 24-Class 100m GeoTIFF</h4>
+                    <div class="kpi-sub"><b>CRS:</b> {mm['crs']} &bull; <b>Resolution:</b> {mm['res_m']} (1.0 ha/px)</div>
+                    <div class="kpi-sub"><b>Grid:</b> {mm['width']} &times; {mm['height']} px &bull; <b>Valid Ag Pixels:</b> {mm['valid_px']:,} ({mm['valid_px']*1.0:,.0f} ha)</div>
+                    <div class="kpi-sub"><b>Encoding:</b> LZW uint8 (Crop IDs 0..23 + Colormap) &bull; <b>Size:</b> {mm['size_mb']} MB</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            st.download_button("Download All-Crop 100m GeoTIFF (.tif)", data=mc_tif.read_bytes(), file_name="mandya_multicrop_100m.tif", mime="image/tiff", width="stretch")
 
     area_csv = METRICS_DIR / "mandya_area_stats.csv"
+    legend_csv = MAPS_DIR / "mandya_class_legend.csv"
     if area_csv.exists():
         area_df = load_csv_cached(str(area_csv))
-        st.markdown("#### Mandya Area Breakdown (Taluk, Command Area & Crops)")
+        st.markdown("#### Mandya 100m Area Breakdown (Taluk, Command Area & Crops)")
         sec_choice = st.selectbox("Filter Section", options=area_df["section"].unique().tolist(), index=0, key="mandya_area_sec")
         st.dataframe(area_df[area_df["section"] == sec_choice], width="stretch", hide_index=True)
-        dl1, dl2, dl3 = st.columns(3)
-        dl1.download_button("Area CSV", data=area_csv.read_bytes(), file_name="mandya_area_stats.csv", mime="text/csv", width="stretch")
-        if bin_tif.exists():
-            dl2.download_button("Binary GeoTIFF", data=bin_tif.read_bytes(), file_name="mandya_sugarcane_binary.tif", mime="image/tiff", width="stretch")
-        if mc_tif.exists():
-            dl3.download_button("Multi-Crop GeoTIFF", data=mc_tif.read_bytes(), file_name="mandya_multicrop.tif", mime="image/tiff", width="stretch")
+        dl1, dl2 = st.columns(2)
+        dl1.download_button("Download 100m Area Stats CSV", data=area_csv.read_bytes(), file_name="mandya_area_stats.csv", mime="text/csv", width="stretch")
+        if legend_csv.exists():
+            dl2.download_button("Download GeoTIFF Crop Class Legend CSV", data=legend_csv.read_bytes(), file_name="mandya_class_legend.csv", mime="text/csv", width="stretch")
 
 
 @st.fragment
@@ -981,7 +989,8 @@ def render_batch_upload_fragment() -> None:
 
     predictor = get_cached_predictor()
     st.markdown("### Upload Any Ground-Truth Polygon File & Run Live Satellite Prediction")
-    batch_model, batch_prithvi = render_model_config_bar("tab3")
+    batch_model = render_model_config_bar("tab3")
+    batch_prithvi = bool(live_mod.MODEL_SPECS[batch_model]["requires_prithvi"])
 
     up_c1, up_c2 = st.columns([1.1, 1.0], gap="large")
     with up_c1:
@@ -1018,11 +1027,11 @@ def render_batch_upload_fragment() -> None:
                     if batch_prithvi:
                         prog_bar.progress(0.05, text="Warming Prithvi-EO-2.0-600M-TL backbone...")
                         warm_prithvi_backbone()
-                    warm_model_artifact(batch_model, batch_prithvi)
+                    warm_model_artifact(batch_model)
 
                     batch_res = predictor.predict_gdf(
                         up_gdf, start_date=b_start.isoformat(), end_date=b_end.isoformat(),
-                        use_prithvi=batch_prithvi, model_name=batch_model, max_polygons=100,
+                        model_name=batch_model, max_polygons=100,
                         progress_callback=lambda f, m: prog_bar.progress(f, text=m),
                     )
                     st.session_state["upload_batch_result"] = batch_res
@@ -1093,14 +1102,16 @@ def render_batch_upload_fragment() -> None:
                     show_cols = [c for c in ["feature_id", "predicted_crop", "true_crop", "sugarcane_prob", "area_ha", "top3_probabilities", "lat", "lon"] if c in out_gdf.columns]
                     st.dataframe(out_gdf[show_cols], width="stretch", hide_index=True)
 
-                dl_b1, dl_b2 = st.columns(2)
+                dl_b1, dl_b2, dl_b3 = st.columns(3)
                 csv_bytes = pd.DataFrame(out_gdf.drop(columns=["geometry"])).to_csv(index=False).encode("utf-8")
                 safe_export = out_gdf.copy()
                 for ecol in safe_export.columns:
                     if ecol != "geometry" and pd.api.types.is_datetime64_any_dtype(safe_export[ecol]):
                         safe_export[ecol] = safe_export[ecol].astype(str)
+                tif_bytes = live_mod.export_classified_gdf_to_geotiff_bytes(out_gdf, predictor.classes, CROP_BADGE_COLORS, res_m=30.0)
                 dl_b1.download_button("Download Predictions as CSV", data=csv_bytes, file_name="live_polygon_predictions.csv", mime="text/csv", width="stretch")
                 dl_b2.download_button("Download Classified GeoJSON", data=safe_export.to_json(default=str).encode("utf-8"), file_name="live_classified_polygons.geojson", mime="application/geo+json", width="stretch")
+                dl_b3.download_button("Download Classified GeoTIFF (30m .tif)", data=tif_bytes, file_name="live_classified_polygons_30m.tif", mime="image/tiff", width="stretch")
         except Exception as exc:
             st.error(f"Could not process `{uploaded_file.name}`: {exc}")
 
@@ -1110,12 +1121,14 @@ def render_validation_dashboard_fragment() -> None:
     st.markdown("### Locked 20% Holdout Ground-Truth Evaluation (N = 3,245 Untouched Polygons)")
     ov_df = load_csv_cached(str(METRICS_DIR / "test_20pct_overall_metrics.csv"))
     pc_df = load_csv_cached(str(METRICS_DIR / "test_20pct_per_crop_report.csv"))
+    tw_df = load_csv_cached(str(METRICS_DIR / "twdtw_sensor_comparison.csv"))
     cm_path = METRICS_DIR / "test_20pct_confusion_matrix.csv"
     sp_df = load_csv_cached(str(METRICS_DIR / "gt_v2_split_summary.csv"))
 
     if not ov_df.empty:
-        best_bin = ov_df[(ov_df["model"] == "Prithvi+S1+S2 Ensemble (LGB+XGB)") & (ov_df["task"] == "binary")].iloc[0]
-        best_mc = ov_df[(ov_df["model"] == "Prithvi+S1+S2 Ensemble (LGB+XGB)") & (ov_df["task"] == "multiclass")].iloc[0]
+        top_name = "Prithvi-EO-2.0-600M + XGBoost" if "Prithvi-EO-2.0-600M + XGBoost" in ov_df["model"].values else ov_df["model"].iloc[0]
+        best_bin = ov_df[(ov_df["model"] == top_name) & (ov_df["task"] == "binary")].iloc[0]
+        best_mc = ov_df[(ov_df["model"] == top_name) & (ov_df["task"] == "multiclass")].iloc[0]
 
         k1, k2, k3, k4, k5 = st.columns(5)
         for col_w, top_cls, lbl, val, sub in [
@@ -1131,13 +1144,16 @@ def render_validation_dashboard_fragment() -> None:
     ch_col1, ch_col2 = st.columns(2, gap="large")
     with ch_col1:
         if not pc_df.empty:
-            m1 = pc_df[pc_df["model"] == "Prithvi+S1+S2 Ensemble (LGB+XGB)"]
-            m2 = pc_df[pc_df["model"] == "Fast S1+S2 Ensemble (LGB+LTAE)"].set_index("crop_label")
+            p_models = pc_df["model"].unique().tolist()
+            m1_name = "Prithvi-EO-2.0-600M + XGBoost" if "Prithvi-EO-2.0-600M + XGBoost" in p_models else p_models[0]
+            m2_name = "L-TAE (Temporal Attention)" if "L-TAE (Temporal Attention)" in p_models else p_models[-1]
+            m1 = pc_df[pc_df["model"] == m1_name]
+            m2 = pc_df[pc_df["model"] == m2_name].set_index("crop_label")
             m1 = m1[~m1["crop_label"].isin(["MACRO_AVG", "WEIGHTED_AVG"])].sort_values("f1_score", ascending=True)
 
             fig_f1 = go.Figure()
-            fig_f1.add_trace(go.Bar(y=m1["crop_label"], x=m1["f1_score"], name="Full Prithvi+S1+S2 (LGB+XGB)", orientation="h", marker_color="#00C853", customdata=np.stack([m1["precision"], m1["recall"], m1["support"]], axis=-1), hovertemplate="<b>%{y}</b><br>F1: %{x:.3f}<br>Prec: %{customdata[0]:.3f} | Rec: %{customdata[1]:.3f} | n=%{customdata[2]}<extra></extra>"))
-            fig_f1.add_trace(go.Bar(y=m1["crop_label"], x=[float(m2.loc[c, "f1_score"]) for c in m1["crop_label"]], name="Fast S1+S2 (LGB+LTAE)", orientation="h", marker_color="#4F46E5"))
+            fig_f1.add_trace(go.Bar(y=m1["crop_label"], x=m1["f1_score"], name=m1_name, orientation="h", marker_color="#00C853", customdata=np.stack([m1["precision"], m1["recall"], m1["support"]], axis=-1), hovertemplate="<b>%{y}</b><br>F1: %{x:.3f}<br>Prec: %{customdata[0]:.3f} | Rec: %{customdata[1]:.3f} | n=%{customdata[2]}<extra></extra>"))
+            fig_f1.add_trace(go.Bar(y=m1["crop_label"], x=[float(m2.loc[c, "f1_score"]) for c in m1["crop_label"]], name=m2_name, orientation="h", marker_color="#4F46E5"))
             fig_f1.update_layout(
                 barmode="group", title=dict(text="Per-Crop Holdout F1 Across All 24 Crop Classes", font=dict(size=14, color="#0F172A", family="Space Grotesk")),
                 height=590, paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", margin=dict(l=10, r=20, t=52, b=30),
@@ -1163,8 +1179,11 @@ def render_validation_dashboard_fragment() -> None:
             st.plotly_chart(fig_cm, width="stretch")
 
     if not ov_df.empty:
-        st.markdown("#### Full Benchmark Table (All Production Models on Locked 20% GT)")
+        st.markdown("#### Full Benchmark Table (All 8 Production Pipelines on Locked 20% GT)")
         st.dataframe(ov_df, width="stretch", hide_index=True)
+    if not tw_df.empty:
+        st.markdown("#### TWDTW Sensor Ablation (K=3 K-Medoids: S1 Only vs S2 Only vs S1+S2)")
+        st.dataframe(tw_df, width="stretch", hide_index=True)
     if not pc_df.empty:
         st.markdown("#### Detailed Per-Crop Classification Report")
         model_sel = st.selectbox("Select Model", options=pc_df["model"].unique().tolist(), index=0, key="val_model_sel")
@@ -1185,16 +1204,9 @@ def main() -> None:
 
     if "model_choice" not in st.session_state or st.session_state["model_choice"] not in predictor.available_models:
         st.session_state["model_choice"] = predictor.available_models[0]
-    if "use_prithvi" not in st.session_state:
-        st.session_state["use_prithvi"] = bool(predictor.prithvi_available)
-    if not predictor.prithvi_available:
-        st.session_state["use_prithvi"] = False
     for mk in ("sidebar_model_select", "cfg_model_tab1", "cfg_model_tab3"):
         if mk not in st.session_state or st.session_state[mk] not in predictor.available_models:
             st.session_state[mk] = st.session_state["model_choice"]
-    for pk in ("sidebar_prithvi_toggle", "cfg_prithvi_tab1", "cfg_prithvi_tab3"):
-        if pk not in st.session_state or not predictor.prithvi_available:
-            st.session_state[pk] = st.session_state["use_prithvi"]
 
     if "selected_lat" not in st.session_state:
         st.session_state["selected_lat"] = presets["Sugarcane"]["lat"]
@@ -1225,40 +1237,36 @@ def main() -> None:
     with st.sidebar:
         st.markdown("## 🛰️ Geo-AI Controls")
         st.selectbox("Select Classification Model", options=predictor.available_models, key="sidebar_model_select", on_change=_sync_model, args=("sidebar_model_select",))
-        st.toggle("Enable Prithvi-EO-2.0-600M-TL Foundation Model Fusion", key="sidebar_prithvi_toggle", disabled=not prithvi_ok, on_change=_sync_prithvi, args=("sidebar_prithvi_toggle",))
         if not prithvi_ok:
             st.caption(CLOUD_MODE_MSG)
-        prithvi_status_txt = (
-            "ON (0.50/0.50 Fusion)" if (prithvi_ok and st.session_state["use_prithvi"]) else ("OFF (Pure S1+S2)" if prithvi_ok else "Cloud CPU Mode (S1+S2)")
-        )
         st.markdown(
             f"""
             <div class="sidebar-glass-card">
-                <div><span class="sidebar-accent">Pipeline:</span> {st.session_state['model_choice']}</div>
-                <div><span class="sidebar-accent">Prithvi-600M:</span> {prithvi_status_txt}</div>
+                <div><span class="sidebar-accent">Active Model:</span> {st.session_state['model_choice']}</div>
+                <div><span class="sidebar-accent">Prithvi-600M:</span> {'Ready (CUDA)' if prithvi_ok else 'Cloud CPU Mode'}</div>
                 <div><span class="sidebar-accent">Compute:</span> {device_lbl}</div>
                 <div><span class="sidebar-accent">Train / Locked GT:</span> 12,983 / 3,245</div>
-                <div><span class="sidebar-accent">Mandya GT Points:</span> 3,971 polygons</div>
+                <div><span class="sidebar-accent">Mandya Grid:</span> 100 m EPSG:32643</div>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
     prithvi_pill = f"Prithvi-EO-2.0-600M ({device_lbl})" if prithvi_ok else "Cloud CPU Mode (S1+S2 Active)"
-    n_models_lbl = f"{len(predictor.available_models)} Live Models"
+    n_models_lbl = f"{len(predictor.available_models)} Model Pipelines"
     st.markdown(
         f"""
         <div class="hero-banner">
             <div class="hero-title">Mandya & Karnataka Geo-AI Command Center</div>
             <div class="hero-subtitle">
                 WebGL Multi-Modal Sentinel-1 SAR + Sentinel-2 Optical + Prithvi-EO-2.0-600M Intelligence •
-                {n_models_lbl} trained on 80% Spatial Blocks & Locked 20% Holdout Verified.
+                6 Core High-Accuracy Models (8 Selectable Pipelines) verified on Locked 20% Holdout & 100m GeoTIFFs.
             </div>
             <div class="pill-row">
                 <span class="status-pill"><span class="dot-emerald"></span> 16,228 GT Polygons</span>
                 <span class="status-pill"><span class="dot-cyan"></span> {prithvi_pill}</span>
                 <span class="status-pill"><span class="dot-gold"></span> {n_models_lbl}</span>
-                <span class="status-pill"><span class="dot-violet"></span> Mandya District (3,971 Pts)</span>
+                <span class="status-pill"><span class="dot-violet"></span> 100m Mandya GeoTIFFs</span>
             </div>
         </div>
         """,

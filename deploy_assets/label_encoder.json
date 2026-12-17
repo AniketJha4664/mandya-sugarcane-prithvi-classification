@@ -78,6 +78,7 @@
     "23": "Wheat"
   },
   "sugarcane_idx": 18,
+  "n_folds": 5,
   "n_train_80pct": 12983,
   "n_test_20pct": 3245,
   "ts_feature_cols": [
@@ -1545,24 +1546,34 @@
     337.0,
     355.0
   ],
-  "prithvi_n_pca_multiclass": 64,
-  "prithvi_n_pca_binary": 64,
-  "prithvi_ens_w_xgb_binary": 0.4,
-  "prithvi_ens_w_xgb_multiclass": 0.6,
-  "prithvi_bin_threshold": 0.41073498129844666,
-  "s1s2_ens_w_lgb_binary": 0.6,
-  "s1s2_ens_w_lgb_multiclass": 0.4,
-  "s1s2_bin_threshold": 0.5160611867904663,
+  "prithvi_pca_dims_per_fold": [
+    256,
+    256,
+    256,
+    256,
+    256
+  ],
   "supported_models": [
-    "Ensemble (LightGBM + XGBoost)",
-    "LightGBM",
-    "XGBoost",
-    "RBF-SVM",
-    "TempCNN (1D-CNN)",
-    "1D-ResNet",
-    "InceptionTime",
+    "Prithvi-EO-2.0-600M + XGBoost",
+    "Prithvi-EO-2.0-600M + LightGBM",
+    "1D-CNN (TempCNN)",
+    "1D-ResNet (ResNet-18)",
     "L-TAE (Temporal Attention)",
-    "BiGRU + Attention",
-    "TWDTW (Time-Weighted DTW)"
-  ]
+    "TWDTW (Sentinel-1 Only: RVI + BR)",
+    "TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI)",
+    "TWDTW (Sentinel-1 + Sentinel-2 Combined)"
+  ],
+  "thresholds": {
+    "Prithvi-EO-2.0-600M + XGBoost": 0.4755305349826813,
+    "Prithvi-EO-2.0-600M + LightGBM": 0.49429407715797424,
+    "1D-CNN (TempCNN)": 0.4513847231864929,
+    "1D-ResNet (ResNet-18)": 0.5449727177619934,
+    "L-TAE (Temporal Attention)": 0.4989280700683594,
+    "TWDTW (Sentinel-1 Only: RVI + BR)": 0.25659316273175403,
+    "TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI)": 0.2966402141329531,
+    "TWDTW (Sentinel-1 + Sentinel-2 Combined)": 0.224983471468379
+  },
+  "optuna_trials": 50,
+  "dl_epochs": 85,
+  "twdtw_k_prototypes": 3
 }

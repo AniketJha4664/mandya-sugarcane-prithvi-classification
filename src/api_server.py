@@ -47,13 +47,9 @@ class PredictRequest(BaseModel):
     )
     start_date: str = Field(default=live_mod.DEFAULT_START_DATE, description="Start date YYYY-MM-DD")
     end_date: str = Field(default=live_mod.DEFAULT_END_DATE, description="End date YYYY-MM-DD")
-    use_prithvi: bool = Field(
-        default=True,
-        description="If true, fetch 32x32 6-band HLS chips and fuse Prithvi-EO-2.0-600M; if false, run S1+S2 only.",
-    )
     model_name: str = Field(
-        default="Ensemble (LightGBM + XGBoost)",
-        description="Model name from supported 10-model catalog.",
+        default="Prithvi-EO-2.0-600M + XGBoost",
+        description="Model name from supported 8-option MODEL_REGISTRY.",
     )
 
 
@@ -79,33 +75,18 @@ def predict(req: PredictRequest) -> dict[str, Any]:
     try:
         if req.geojson is not None:
             return predictor.predict_geojson(
-                req.geojson,
-                start_date=req.start_date,
-                end_date=req.end_date,
-                use_prithvi=req.use_prithvi,
-                model_name=req.model_name,
+                req.geojson, start_date=req.start_date, end_date=req.end_date, model_name=req.model_name
             )
         if req.bbox is not None:
             if len(req.bbox) != 4:
                 raise HTTPException(status_code=422, detail="bbox must have 4 floats: [min_lon, min_lat, max_lon, max_lat]")
             return predictor.predict_bbox(
-                req.bbox[0],
-                req.bbox[1],
-                req.bbox[2],
-                req.bbox[3],
-                start_date=req.start_date,
-                end_date=req.end_date,
-                use_prithvi=req.use_prithvi,
-                model_name=req.model_name,
+                req.bbox[0], req.bbox[1], req.bbox[2], req.bbox[3],
+                start_date=req.start_date, end_date=req.end_date, model_name=req.model_name
             )
         if req.lat is not None and req.lon is not None:
             return predictor.predict_point(
-                lat=req.lat,
-                lon=req.lon,
-                start_date=req.start_date,
-                end_date=req.end_date,
-                use_prithvi=req.use_prithvi,
-                model_name=req.model_name,
+                lat=req.lat, lon=req.lon, start_date=req.start_date, end_date=req.end_date, model_name=req.model_name
             )
         raise HTTPException(status_code=422, detail="Provide either (lat, lon), bbox, or geojson.")
     except HTTPException:
