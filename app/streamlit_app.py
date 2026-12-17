@@ -314,23 +314,25 @@ def has_gee_ready_cached() -> bool:
         return False
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(ttl=5, show_spinner=False)
 def load_csv_cached(path_str: str) -> pd.DataFrame:
     p = Path(path_str)
     return pd.read_csv(p) if p.exists() else pd.DataFrame()
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(ttl=5, show_spinner=False)
 def get_model_metrics(model_name: str) -> dict[str, Any]:
     """Return exact locked 20% holdout metrics (OA, Macro-F1, Sugarcane F1, ROC-AUC, Kappa) for `model_name`."""
-    ov_df = load_csv_cached(str(METRICS_DIR / "test_20pct_overall_metrics.csv"))
-    if ov_df.empty:
-        raise FileNotFoundError("Missing outputs/metrics/test_20pct_overall_metrics.csv")
+    ov_df = pd.read_csv(METRICS_DIR / "test_20pct_overall_metrics.csv")
     sub = ov_df[ov_df["model"] == model_name]
     if sub.empty:
-        raise KeyError(f"Model '{model_name}' not found in test_20pct_overall_metrics.csv")
-    r_bin = sub[sub["task"] == "binary"].iloc[0]
-    r_mc = sub[sub["task"] == "multiclass"].iloc[0]
+        raise ValueError(f"Model '{model_name}' not found in test_20pct_overall_metrics.csv")
+    sub_bin = sub[sub["task"] == "binary"]
+    sub_mc = sub[sub["task"] == "multiclass"]
+    if sub_bin.empty or sub_mc.empty:
+        raise ValueError(f"Model '{model_name}' missing binary or multiclass row in test_20pct_overall_metrics.csv")
+    r_bin = sub_bin.iloc[0]
+    r_mc = sub_mc.iloc[0]
     return {
         "model": model_name,
         "oa": float(r_mc["oa"]),
@@ -567,7 +569,6 @@ def render_model_config_bar(prefix_key: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-@st.fragment
 def render_mandya_map_fragment() -> None:
     from sklearn.metrics import accuracy_score, f1_score
 
@@ -693,7 +694,6 @@ def render_mandya_map_fragment() -> None:
             dl2.download_button("Download GeoTIFF Crop Class Legend CSV", data=legend_csv.read_bytes(), file_name="mandya_class_legend.csv", mime="text/csv", width="stretch")
 
 
-@st.fragment
 def render_batch_upload_fragment() -> None:
     import folium
     import geopandas as gpd
@@ -850,7 +850,6 @@ def render_batch_upload_fragment() -> None:
             st.error(f"Could not process `{uploaded_file.name}`: {exc}")
 
 
-@st.fragment
 def render_validation_dashboard_fragment() -> None:
     active_model = render_model_config_bar("tab3")
     st.markdown(f"### Locked 20% Holdout Ground-Truth Evaluation — `{active_model}` (N = 3,245 Untouched Polygons)")
@@ -865,9 +864,9 @@ def render_validation_dashboard_fragment() -> None:
         ms = get_model_metrics(active_model)
         k1, k2, k3, k4, k5 = st.columns(5)
         for col_w, top_cls, lbl, val, sub in [
-            (k1, "top-emerald", f"Binary Sugarcane ROC-AUC ({active_model})", f"{ms['roc_auc']:.4f}", f"PR-AUC: {ms['pr_auc']:.4f} | Bin OA: {ms['bin_oa']:.4f}"),
+            (k1, "top-emerald", f"Binary OA ({active_model})", f"{ms['bin_oa']:.4f}", f"ROC-AUC: {ms['roc_auc']:.4f} | PR-AUC: {ms['pr_auc']:.4f}"),
             (k2, "top-indigo", f"Binary Sugarcane F1 ({active_model})", f"{ms['sugarcane_f1']:.4f}", f"Prec: {ms['sugarcane_precision']:.4f} | Rec: {ms['sugarcane_recall']:.4f}"),
-            (k3, "top-sky", f"24-Class Holdout OA ({active_model})", f"{ms['oa']:.4f}", f"Weighted-F1: {ms['weighted_f1']:.4f}"),
+            (k3, "top-sky", f"Multiclass OA ({active_model})", f"{ms['oa']:.4f}", f"Weighted-F1: {ms['weighted_f1']:.4f}"),
             (k4, "top-gold", f"24-Class Macro-F1 ({active_model})", f"{ms['macro_f1']:.4f}", f"OvR ROC-AUC: {ms['mc_roc_auc']:.4f}"),
             (k5, "top-magenta", f"24-Class Cohen Kappa ({active_model})", f"{ms['kappa']:.4f}", "0 Spatial Block Leakage"),
         ]:
