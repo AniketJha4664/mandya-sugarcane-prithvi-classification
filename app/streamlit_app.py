@@ -1093,12 +1093,18 @@ def render_validation_dashboard_fragment() -> None:
             )
             st.plotly_chart(fig_cm, width="stretch")
 
-    if not ov_df.empty:
-        st.markdown("#### Full Benchmark Table (All 8 Production Pipelines on Locked 20% GT)")
-        st.dataframe(ov_df, width="stretch", hide_index=True)
-    if not tw_df.empty:
-        st.markdown("#### TWDTW Sensor Ablation (K=3 K-Medoids: S1 Only vs S2 Only vs S1+S2)")
-        st.dataframe(tw_df, width="stretch", hide_index=True)
+    kh_m_df = load_csv_cached(str(METRICS_DIR / "kharif_test20_metrics.csv"))
+    su_m_df = load_csv_cached(str(METRICS_DIR / "summer_test20_metrics.csv"))
+    if not kh_m_df.empty and not su_m_df.empty:
+        kh_disp = kh_m_df.copy(); kh_disp["season"] = "Kharif (Jul–Dec)"
+        su_disp = su_m_df.copy(); su_disp["season"] = "Summer (Jan–May)"
+        v3_all = pd.concat([kh_disp, su_disp], ignore_index=True)
+        v3_cols = [c for c in ["season", "model", "task", "oa", "macro_f1", "weighted_f1", "sugarcane_f1", "roc_auc", "kappa"] if c in v3_all.columns]
+        st.markdown("#### All-Models Dual-Season Validation Benchmark (Kharif & Summer — 9 Models)")
+        st.dataframe(v3_all[v3_cols], width="stretch", hide_index=True)
+        tw_v3 = v3_all[v3_all["model"].str.contains("TWDTW", regex=False, na=False)]
+        st.markdown("#### TWDTW Sensor Ablation (v3.1 Dual-Season: S1 Only vs S2 Only vs S1+S2)")
+        st.dataframe(tw_v3[v3_cols], width="stretch", hide_index=True)
     if not pc_df.empty:
         st.markdown(f"#### Detailed Per-Crop Classification Report — `{active_model}`")
         st.dataframe(pc_df[pc_df["model"] == active_model].drop(columns=["model"]), width="stretch", hide_index=True)
