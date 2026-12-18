@@ -44,6 +44,7 @@ DROP_AMBIGUOUS = {"Others", "Mixed"}
 
 KHARIF_SEASONS = {"Kharif_2025", "Annual_Hobli"}
 SUMMER_SEASONS = {"Summer_2025", "Summer_2026", "Rabi_2025", "Annual_Hobli"}
+PERENNIAL_CROPS = {"Coconut", "Arecanut", "Sugarcane"}
 
 KHARIF_STEPS = list(range(2, 14))   # t02..t13 (12 steps, Jul-Dec)
 SUMMER_STEPS = list(range(14, 24))  # t14..t23 (10 steps, Jan-May)
@@ -179,13 +180,13 @@ def main() -> None:
     ts_v2 = pd.read_parquet(TS_V2_PATH)
     chips_npz = np.load(CHIPS_V2_PATH)
 
-    # 1. Partition Kharif & Summer cleanly
-    kh_raw = gt[gt["season"].isin(KHARIF_SEASONS) & (~gt["crop_label"].isin(DROP_AMBIGUOUS))].copy()
+    # 1. Partition Kharif & Summer cleanly with Perennial Symmetry (Coconut, Arecanut, Sugarcane in BOTH)
+    kh_raw = gt[(gt["season"].isin(KHARIF_SEASONS) | gt["crop_label"].isin(PERENNIAL_CROPS)) & (~gt["crop_label"].isin(DROP_AMBIGUOUS))].drop_duplicates(subset=["sample_id"]).copy()
     kh_vc = kh_raw["crop_label"].value_counts()
     kh_keep = set(kh_vc[kh_vc >= MIN_SEASON_SAMPLES].index)
     kh_gt = _split_season_80_20(kh_raw[kh_raw["crop_label"].isin(kh_keep)], "kharif")
 
-    su_raw = gt[gt["season"].isin(SUMMER_SEASONS) & (~gt["crop_label"].isin(DROP_AMBIGUOUS))].copy()
+    su_raw = gt[(gt["season"].isin(SUMMER_SEASONS) | gt["crop_label"].isin(PERENNIAL_CROPS)) & (~gt["crop_label"].isin(DROP_AMBIGUOUS))].drop_duplicates(subset=["sample_id"]).copy()
     su_vc = su_raw["crop_label"].value_counts()
     su_keep = set(su_vc[su_vc >= MIN_SEASON_SAMPLES].index)
     su_gt = _split_season_80_20(su_raw[su_raw["crop_label"].isin(su_keep)], "summer")
@@ -247,11 +248,12 @@ def main() -> None:
     emb_su = _extract_3frame_prithvi_embeddings(su_gt, chips_npz, SUMMER_FRAMES, PROCESSED_DIR / "prithvi_emb_summer.parquet", model, device)
     print(f"Saved prithvi_emb_kharif.parquet ({emb_kh.shape}) & prithvi_emb_summer.parquet ({emb_su.shape})", flush=True)
 
-    # 5. Season Attribution Classifier (Kharif vs. Summer verification, excluding Annual_Hobli overlap)
-    kh_only_mask = (kh_gt["season"] != "Annual_Hobli").to_numpy()
-    su_only_mask = (su_gt["season"] != "Annual_Hobli").to_numpy()
-    feat_kh = ts_kh.loc[kh_only_mask, [c for c in ts_kh.columns if "_seas_" in c]].to_numpy(dtype=np.float32)
-    feat_su = ts_su.loc[su_only_mask, [c for c in ts_su.columns if "_seas_" in c]].to_numpy(dtype=np.float32)
+    # 5. Leakage-Free Season Attribution Classifier (ONLY season-relative phenology + Prithvi, NO calendar/DOY/weather, excluding perennials)
+    kh_only_mask = (~kh_gt["crop_label"].isin(PERENNIAL_CROPS)).to_numpy()
+    su_only_mask = (~su_gt["crop_label"].isin(PERENNIAL_CROPS)).to_numpy()
+    seas_rel_cols = [c for c in ts_kh.columns if "_seas_" in c and not c.startswith(("NDMI_", "NBR_"))]
+    feat_kh = ts_kh.loc[kh_only_mask, seas_rel_cols].to_numpy(dtype=np.float32)
+    feat_su = ts_su.loc[su_only_mask, seas_rel_cols].to_numpy(dtype=np.float32)
     X_seas = np.vstack([feat_kh, feat_su])
     y_seas = np.concatenate([np.zeros(len(feat_kh), dtype=int), np.ones(len(feat_su), dtype=int)])
     is_tr = np.concatenate([

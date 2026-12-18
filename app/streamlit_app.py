@@ -696,9 +696,9 @@ def render_mandya_map_fragment() -> None:
         "Combined 3-Category Map (Dual-Crop | Single-Season | Fallow)",
     ])
     for s_tab, s_title, tif_name, leg_name, pts_name in [
-        (s_tab1, "Mandya Kharif 2025 (Jul–Dec) 100m Map", "mandya_kharif_2025_100m.tif", "mandya_kharif_legend.csv", "mandya_kharif_points.parquet"),
-        (s_tab2, "Mandya Summer 2026 (Jan–May) 100m Map", "mandya_summer_2026_100m.tif", "mandya_summer_legend.csv", "mandya_summer_points.parquet"),
-        (s_tab3, "Mandya Combined 3-Category Cropping Pattern 100m Map", "mandya_combined_3cat_100m.tif", "mandya_combined_legend.csv", None),
+        (s_tab1, "Mandya Kharif 2025 (Jul–Dec) 10m Map", "mandya_kharif_2025_10m.tif", "mandya_kharif_legend.csv", "mandya_kharif_points.parquet"),
+        (s_tab2, "Mandya Summer 2026 (Jan–May) 10m Map", "mandya_summer_2026_10m.tif", "mandya_summer_legend.csv", "mandya_summer_points.parquet"),
+        (s_tab3, "Mandya Combined 3-Category Cropping Pattern 10m Map", "mandya_combined_3cat_10m.tif", "mandya_combined_legend.csv", None),
     ]:
         with s_tab:
             tif_p = MAPS_DIR / tif_name if (MAPS_DIR / tif_name).exists() else DEPLOY_DIR / tif_name
@@ -783,13 +783,13 @@ def render_batch_upload_fragment() -> None:
     batch_model = render_model_config_bar("tab2")
     batch_prithvi = bool(live_mod.MODEL_SPECS[batch_model]["requires_prithvi"])
 
-    smp_tif = DEPLOY_DIR / "sample_mandya_test.tif"
+    smp_tif = DEPLOY_DIR / "sample_mandya_test_10m.tif"
     if smp_tif.exists():
-        st.caption("1-Click Sample Test File (carved from untouched 100m Mandya GeoTIFF):")
+        st.caption("1-Click Sample Test File (carved from 10m Mandya GeoTIFF):")
         st.download_button(
-            "Download Sample Mandya Test GeoTIFF (.tif)",
+            "Download Sample Mandya Test 10m GeoTIFF (.tif)",
             data=smp_tif.read_bytes(),
-            file_name="sample_mandya_test.tif",
+            file_name="sample_mandya_test_10m.tif",
             mime="image/tiff",
             width="stretch",
         )
@@ -1223,7 +1223,7 @@ def main() -> None:
                 <div><span class="sidebar-accent">Prithvi-600M:</span> {'Ready (CUDA)' if prithvi_ok else 'Cloud CPU Mode'}</div>
                 <div><span class="sidebar-accent">Compute:</span> {device_lbl}</div>
                 <div><span class="sidebar-accent">Train / Locked GT:</span> 12,983 / 3,245</div>
-                <div><span class="sidebar-accent">Mandya Grid:</span> 100 m EPSG:32643</div>
+                <div><span class="sidebar-accent">Mandya Grid:</span> 10 m EPSG:32643</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -1243,7 +1243,7 @@ def main() -> None:
                 <span class="status-pill"><span class="dot-emerald"></span> 16,228 GT Polygons</span>
                 <span class="status-pill"><span class="dot-cyan"></span> {prithvi_pill}</span>
                 <span class="status-pill"><span class="dot-gold"></span> {n_models_lbl}</span>
-                <span class="status-pill"><span class="dot-violet"></span> 100m Mandya GeoTIFFs</span>
+                <span class="status-pill"><span class="dot-violet"></span> 10m Mandya GeoTIFFs</span>
             </div>
         </div>
         """,

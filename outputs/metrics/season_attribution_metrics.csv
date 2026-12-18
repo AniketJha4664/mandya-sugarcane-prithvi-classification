@@ -1,2 +1,2 @@
 task,n_train,n_test,oa,macro_f1,roc_auc
-Kharif vs. Summer Season Attribution,12668,3178,0.9987,0.9987,1.0
+Kharif vs. Summer Season Attribution,8754,2189,0.9991,0.9991,1.0

@@ -138,6 +138,7 @@ def _eval_rows(
             "n_test": int(len(y_bin_te)),
             "oa": round(float(accuracy_score(y_bin_te, pred_bin)), 4),
             "macro_f1": round(float(f1_score(y_bin_te, pred_bin, average="macro", zero_division=0)), 4),
+            "weighted_f1": round(float(f1_score(y_bin_te, pred_bin, average="weighted", zero_division=0)), 4),
             "sugarcane_precision": round(float(precision_score(y_bin_te, pred_bin, zero_division=0)), 4),
             "sugarcane_recall": round(float(recall_score(y_bin_te, pred_bin, zero_division=0)), 4),
             "sugarcane_f1": round(float(f1_score(y_bin_te, pred_bin, zero_division=0)), 4),
@@ -151,6 +152,7 @@ def _eval_rows(
             "n_test": int(len(y_mc_te)),
             "oa": round(float(accuracy_score(y_mc_te, pred_mc)), 4),
             "macro_f1": round(float(f1_score(y_mc_te, pred_mc, average="macro", zero_division=0)), 4),
+            "weighted_f1": round(float(f1_score(y_mc_te, pred_mc, average="weighted", zero_division=0)), 4),
             "sugarcane_precision": round(float(precision_score(sc_true_mc, sc_pred_mc, zero_division=0)), 4),
             "sugarcane_recall": round(float(recall_score(sc_true_mc, sc_pred_mc, zero_division=0)), 4),
             "sugarcane_f1": round(float(f1_score(sc_true_mc, sc_pred_mc, zero_division=0)), 4),
@@ -357,22 +359,28 @@ def _compute_doy_time_weights(doys: np.ndarray, alpha: float, beta: float) -> np
     return (1.0 / (1.0 + np.exp(-alpha * (diff - beta)))).astype(np.float64)
 
 
-def _build_twdtw_channels(X_seq: np.ndarray, mode_key: str) -> tuple[np.ndarray, np.ndarray]:
-    """Smooth (Savitzky-Golay w=5, p=2) and build [levels + derivatives] + sensor summary stats."""
-    # X_seq: (N, T, 5) for [RVI, BR, NDVI, EVI, SAVI]
+def _build_twdtw_channels(X_seq: np.ndarray, mode_key: str, season: str = "kharif") -> tuple[np.ndarray, np.ndarray]:
+    """Smooth (Savitzky-Golay w=5, p=2), per-pixel robust z-score, and sensor-weighted [levels + derivatives]."""
     sm = savgol_filter(X_seq.astype(np.float64), window_length=5, polyorder=2, axis=1)
+    # Per-pixel robust z-score normalization (median / IQR)
+    med = np.median(sm, axis=1, keepdims=True)
+    q75, q25 = np.percentile(sm, 75, axis=1, keepdims=True), np.percentile(sm, 25, axis=1, keepdims=True)
+    iqr = np.where((q75 - q25) > 1e-6, q75 - q25, 1.0)
+    rz = (sm - med) / iqr
     grad = np.gradient(sm, axis=1)
     if mode_key == "twdtw_s1":
-        # [RVI, BR, dRVI, dBR]
-        ch = np.stack([sm[:, :, 0], sm[:, :, 1], grad[:, :, 0], grad[:, :, 1]], axis=-1)
+        ch = np.stack([sm[:, :, 0], sm[:, :, 1], rz[:, :, 0], rz[:, :, 1], grad[:, :, 0], grad[:, :, 1]], axis=-1)
         base = sm[:, :, [0, 1]]
     elif mode_key == "twdtw_s2":
-        # [NDVI, EVI, SAVI, dNDVI, dEVI]
-        ch = np.stack([sm[:, :, 2], sm[:, :, 3], sm[:, :, 4], grad[:, :, 2], grad[:, :, 3]], axis=-1)
+        ch = np.stack([sm[:, :, 2], sm[:, :, 3], sm[:, :, 4], rz[:, :, 2], rz[:, :, 3], grad[:, :, 2], grad[:, :, 3]], axis=-1)
         base = sm[:, :, [2, 3, 4]]
     else:
-        # [RVI, BR, NDVI, EVI, SAVI, dRVI, dNDVI, dEVI]
-        ch = np.stack([sm[:, :, 0], sm[:, :, 1], sm[:, :, 2], sm[:, :, 3], sm[:, :, 4], grad[:, :, 0], grad[:, :, 2], grad[:, :, 3]], axis=-1)
+        w_s1, w_s2 = (0.40, 0.60) if season == "kharif" else (0.25, 0.75)
+        ch = np.stack([
+            w_s1 * sm[:, :, 0], w_s1 * sm[:, :, 1],
+            w_s2 * sm[:, :, 2], w_s2 * sm[:, :, 3], w_s2 * sm[:, :, 4],
+            w_s1 * grad[:, :, 0], w_s2 * grad[:, :, 2], w_s2 * grad[:, :, 3],
+        ], axis=-1)
         base = sm
     stats = np.hstack([
         base.max(axis=1),
@@ -453,7 +461,7 @@ def upgrade_twdtw_season(season: str, steps: list[int], doys: np.ndarray) -> pd.
         ("twdtw_s2", "TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI)"),
         ("twdtw_s1s2", "TWDTW (Sentinel-1 + Sentinel-2 Combined)"),
     ]:
-        X_ch_all, stats_all = _build_twdtw_channels(X_seq, m_key)
+        X_ch_all, stats_all = _build_twdtw_channels(X_seq, m_key, season=season)
         X_ch_tr, stats_tr = X_ch_all[tr_mask], stats_all[tr_mask]
         X_ch_te, stats_te = X_ch_all[te_mask], stats_all[te_mask]
 
