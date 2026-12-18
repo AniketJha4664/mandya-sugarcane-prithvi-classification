@@ -609,7 +609,7 @@ def render_mandya_map_fragment() -> None:
     from sklearn.metrics import accuracy_score, f1_score
 
     active_model = render_model_config_bar("tab1")
-    st.markdown(f"### Mandya District — 60-FPS WebGL Binary & All-Crop Maps (`{active_model}`)")
+    st.markdown(f"### Mandya District — Dual-Season 10 m Crop Classification Maps (`{active_model}`)")
     pts_df = load_mandya_points_df(active_model)
     boundary_gj = load_mandya_boundary_geojson()
     bundle_meta = json.loads((BUNDLE_DIR / "label_encoder.json").read_text(encoding="utf-8"))
@@ -641,8 +641,8 @@ def render_mandya_map_fragment() -> None:
             su_m = su_sub[su_sub["task"] == "multiclass"].iloc[0]
             sa_oa = float(load_csv_cached(str(sa_csv)).iloc[0]["oa"]) if sa_csv.exists() else 0.9987
             sk1, sk2, sk3 = st.columns(3)
-            sk1.markdown(f"<div class='kpi-card top-emerald'><div class='kpi-label'>Kharif (Jul–Dec) — {active_model}</div><div class='kpi-value'>Bin OA {kh_b['oa']*100:.1f}% | MC {kh_m['oa']*100:.1f}%</div><div class='kpi-sub'>SC F1: {kh_b['sugarcane_f1']:.3f} • Macro-F1: {kh_m['macro_f1']:.3f} • Kappa: {kh_m['kappa']:.3f}</div></div>", unsafe_allow_html=True)
-            sk2.markdown(f"<div class='kpi-card top-gold'><div class='kpi-label'>Summer (Jan–May) — {active_model}</div><div class='kpi-value'>Bin OA {su_b['oa']*100:.1f}% | MC {su_m['oa']*100:.1f}%</div><div class='kpi-sub'>SC F1: {su_b['sugarcane_f1']:.3f} • Macro-F1: {su_m['macro_f1']:.3f} • Kappa: {su_m['kappa']:.3f}</div></div>", unsafe_allow_html=True)
+            sk1.markdown(f"<div class='kpi-card top-emerald'><div class='kpi-label'>Kharif (Jul–Dec) — {active_model}</div><div class='kpi-value'>Bin OA {kh_b['oa']*100:.1f}% | MC {kh_m['oa']*100:.1f}%</div><div class='kpi-sub'>Bin κ: {kh_b['kappa']:.3f} • MC κ: {kh_m['kappa']:.3f} • Macro-F1: {kh_m['macro_f1']:.3f} • SC F1: {kh_b['sugarcane_f1']:.3f}</div></div>", unsafe_allow_html=True)
+            sk2.markdown(f"<div class='kpi-card top-gold'><div class='kpi-label'>Summer (Jan–May) — {active_model}</div><div class='kpi-value'>Bin OA {su_b['oa']*100:.1f}% | MC {su_m['oa']*100:.1f}%</div><div class='kpi-sub'>Bin κ: {su_b['kappa']:.3f} • MC κ: {su_m['kappa']:.3f} • Macro-F1: {su_m['macro_f1']:.3f} • SC F1: {su_b['sugarcane_f1']:.3f}</div></div>", unsafe_allow_html=True)
             sk3.markdown(f"<div class='kpi-card top-sky'><div class='kpi-label'>Season Attribution (Kharif vs. Summer)</div><div class='kpi-value'>{sa_oa*100:.2f}%</div><div class='kpi-sub'>100% ROC-AUC • Zero Cross-Season Leakage</div></div>", unsafe_allow_html=True)
 
     s_tab1, s_tab2, s_tab3 = st.tabs([
@@ -827,6 +827,12 @@ def render_mandya_map_fragment() -> None:
             col_g.download_button(lbl_g, data=lp.read_bytes(), file_name=fn_g, mime="image/tiff", width="stretch", key=f"dl_{fn_g}")
         else:
             col_g.link_button(lbl_g, url=f"{rel_base}/{fn_g}", width="stretch")
+
+    if kh_csv.exists() and su_csv.exists():
+        st.markdown("#### All-Models Dual-Season Validation Comparison (Kharif & Summer — 9 Models)")
+        cmp_df = pd.concat([load_csv_cached(str(kh_csv)), load_csv_cached(str(su_csv))], ignore_index=True)
+        show_c = [c for c in ["season", "model", "task", "oa", "macro_f1", "weighted_f1", "sugarcane_f1", "roc_auc", "kappa"] if c in cmp_df.columns]
+        st.dataframe(cmp_df[show_c], width="stretch", hide_index=True)
 
     area_csv = METRICS_DIR / "mandya_area_stats.csv"
     legend_csv = MAPS_DIR / "mandya_class_legend.csv"
