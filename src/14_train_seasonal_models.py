@@ -465,6 +465,7 @@ def upgrade_twdtw_season(season: str, steps: list[int], doys: np.ndarray) -> pd.
     cv_splits = list(skf.split(np.zeros(len(y_mc_tr)), y_mc_tr))
     k_per_class = [min(12, max(4, int((y_mc_tr == c).sum()) // 10)) for c in range(n_classes)]
 
+    ch_dims: dict[str, int] = {}
     rows: list[dict[str, Any]] = []
     for m_key, m_disp in [
         ("twdtw_s1", "TWDTW (Sentinel-1 Only: RVI + BR)"),
@@ -472,6 +473,8 @@ def upgrade_twdtw_season(season: str, steps: list[int], doys: np.ndarray) -> pd.
         ("twdtw_s1s2", "TWDTW (Sentinel-1 + Sentinel-2 Combined)"),
     ]:
         X_ch_all, stats_all = _build_twdtw_channels(X_seq, m_key, season=season)
+        ch_dims[m_key] = int(X_ch_all.shape[2])
+        print(f"  [{season}] {m_key}: channels={ch_dims[m_key]}, stats={stats_all.shape[1]}", flush=True)
         X_ch_tr, stats_tr = X_ch_all[tr_mask], stats_all[tr_mask]
         X_ch_te, stats_te = X_ch_all[te_mask], stats_all[te_mask]
 
@@ -537,7 +540,11 @@ def upgrade_twdtw_season(season: str, steps: list[int], doys: np.ndarray) -> pd.
         joblib.dump({"mu": mu_full, "sd": sd_full, "protos": protos_full, "slices": slices_full, "doys": doys, "alpha": 0.10, "beta": best_beta, "thr": thr, "clf_bin": clf_b, "clf_mc": clf_m, "bin_head": b_head_name, "mc_head": m_head_name}, v3_dir / f"{m_key}.joblib")
         print(f"  [{season}] {m_disp} (beta={best_beta}, bin={b_head_name}, mc={m_head_name}) | MC OA={ev[1]['oa']:.4f}, Kappa={ev[1]['kappa']:.4f}, Bin OA={ev[0]['oa']:.4f}, Bin Kappa={ev[0]['kappa']:.4f}", flush=True)
 
+    assert ch_dims["twdtw_s1"] != ch_dims["twdtw_s2"], f"S1 and S2 channel counts must differ: {ch_dims}"
+    assert ch_dims["twdtw_s1s2"] > ch_dims["twdtw_s2"], f"S1+S2 must exceed S2: {ch_dims}"
     df_tw = pd.DataFrame(rows)
+    mc_oas = df_tw[df_tw["task"] == "multiclass"]["oa"].tolist()
+    assert len(set(mc_oas)) == 3, f"TWDTW S1, S2, S1+S2 MC OAs must be distinct, got {mc_oas}"
     # Merge with existing GBDT/DL rows in {season}_test20_metrics.csv
     m_csv = METRICS_DIR / f"{season}_test20_metrics.csv"
     if m_csv.exists():
