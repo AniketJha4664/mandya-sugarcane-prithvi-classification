@@ -1,0 +1,14 @@
+[
+  {
+    "model": "S1+S2 LightGBM",
+    "oa": 0.9987,
+    "macro_f1": 0.9987,
+    "roc_auc": 1.0
+  },
+  {
+    "model": "Prithvi-600M LightGBM",
+    "oa": 0.9877,
+    "macro_f1": 0.9877,
+    "roc_auc": 0.9995
+  }
+]

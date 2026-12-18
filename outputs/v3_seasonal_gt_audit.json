@@ -1,0 +1,63 @@
+{
+  "kharif_total": 8047,
+  "summer_total": 8099,
+  "kharif_by_source_file": {
+    "Final_Comepting _Sugarcane Crop/Bagalkote_kharif/Bagalkote_Kharif_2025_gt.shp": 2252,
+    "Final_Comepting _Sugarcane Crop/Mandya_Kharif/Mandya_Kharif_2025.shp": 1270,
+    "Grount Truth/Kharif_2025/Mysuru.shp": 917,
+    "FInal_GT/BelagaviSoyaGT.shp": 828,
+    "FInal_GT/DharwadSoyaGt2.shp": 738,
+    "FInal_GT/BidarSoyaGT.shp": 619,
+    "FInal_GT/KalaburagiSoyaGT.shp": 478,
+    "Grount Truth/Kharif_2025/Mandya.shp": 417,
+    "FInal_GT/HaveriSoyaGT.shp": 378,
+    "Mandya_Hobli_sugracane.shp": 150
+  },
+  "summer_by_source_file": {
+    "Final_Comepting _Sugarcane Crop/Bagalkote_Rabi/Bagalkote_Rabi_2025.shp": 2358,
+    "Final_Comepting _Sugarcane Crop/Bagalkote_summer/Bagalkote_summer_2025_gt.shp": 1522,
+    "Final_Comepting _Sugarcane Crop/Mandya_Summer/Mandya_Summer_2025.shp": 1046,
+    "Final_Comepting _Sugarcane Crop/Mandya_Rabi/Mandya_Rabi_2025_gt.shp": 697,
+    "GT_Summer 2026/Yadgir_GT26.shp": 674,
+    "GT_Summer 2026/Haveri_GT26.shp": 417,
+    "GT_Summer 2026/Shivamogga_GT26.shp": 374,
+    "GT_Summer 2026/Mandya_GT26.shp": 369,
+    "GT_Summer 2026/Mysuru_GT26.shp": 280,
+    "GT_Summer 2026/Davanagere_GT26.shp": 212,
+    "Mandya_Hobli_sugracane.shp": 150
+  },
+  "kharif_by_crop": {
+    "Sugarcane": 2043,
+    "Soyabean": 951,
+    "Maize": 869,
+    "Cotton": 837,
+    "Paddy": 828,
+    "Ragi": 512,
+    "Greengram": 357,
+    "Coconut": 296,
+    "Chilli": 296,
+    "Bajra": 290,
+    "Urad": 232,
+    "Tobacco": 166,
+    "Ginger": 139,
+    "Tur": 100,
+    "Fallow": 94,
+    "Groundnut": 37
+  },
+  "summer_by_crop": {
+    "Sugarcane": 2794,
+    "Paddy": 1364,
+    "Maize": 837,
+    "Groundnut": 694,
+    "Sorghum": 459,
+    "Bengalgram": 387,
+    "Sunflower": 300,
+    "Cotton": 299,
+    "Ragi": 295,
+    "Cowpea": 270,
+    "Tur": 160,
+    "Wheat": 109,
+    "Arecanut": 70,
+    "Ginger": 61
+  }
+}
