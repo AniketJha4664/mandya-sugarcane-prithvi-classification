@@ -632,35 +632,119 @@ def render_mandya_map_fragment() -> None:
     v3_pts_p = MAPS_DIR / "mandya_v3_points.parquet"
     v3_pts = pd.read_parquet(v3_pts_p) if v3_pts_p.exists() else pd.DataFrame()
     field_colors = {
-        "Double Field (Both-Season Irrigated)": "#00C853",
-        "Single Field": "#FFB300",
-        "Fallow Land": "#94A3B8",
+        "Double Field (Both-Season Irrigated)": "#10B981",
+        "Single Field": "#F59E0B",
+        "Fallow Land": "#64748B",
     }
-    for s_tab, s_title, tif_name, leg_name, color_col in [
-        (s_tab1, "Mandya Kharif 2025 (Jul–Dec) 10m Classified Fields", "mandya_kharif_2025_10m.tif", "mandya_kharif_legend.csv", "kharif_crop"),
-        (s_tab2, "Mandya Summer 2026 (Jan–May) 10m Classified Fields", "mandya_summer_2026_10m.tif", "mandya_summer_legend.csv", "summer_crop"),
-        (s_tab3, "Mandya Combined Field Map (Double Field | Single Field | Fallow Land)", "mandya_combined_3cat_10m.tif", "mandya_combined_legend.csv", "field_type"),
+    crop_hi_colors = {
+        "Sugarcane": "#10B981", "Paddy": "#F59E0B", "Maize": "#2563EB", "Ragi": "#E11D48",
+        "Coconut": "#0D9488", "Cotton": "#7C3AED", "Sorghum": "#EA580C", "Cowpea": "#0284C7",
+        "Groundnut": "#65A30D", "Bengalgram": "#D97706", "Sunflower": "#CA8A04", "Wheat": "#B45309",
+        "Soyabean": "#059669", "Chilli": "#DC2626", "Bajra": "#9333EA", "Fallow": "#64748B",
+    }
+    for s_tab, s_title, leg_name, color_col, tab_k in [
+        (s_tab1, "Mandya Kharif 2025 (Jul–Dec) 10 m", "mandya_kharif_legend.csv", "kharif_crop", "kh"),
+        (s_tab2, "Mandya Summer 2026 (Jan–May) 10 m", "mandya_summer_legend.csv", "summer_crop", "su"),
+        (s_tab3, "Mandya Combined Field Map (Double | Single | Fallow)", "mandya_combined_legend.csv", "field_type", "cb"),
     ]:
         with s_tab:
-            tif_p = MAPS_DIR / tif_name if (MAPS_DIR / tif_name).exists() else DEPLOY_DIR / tif_name
             leg_p = MAPS_DIR / leg_name
+            leg_df = load_csv_cached(str(leg_p)) if leg_p.exists() else pd.DataFrame()
             if not v3_pts.empty:
-                cmap_use = field_colors if color_col == "field_type" else CROP_BADGE_COLORS
-                fig_s = px.scatter_map(
-                    v3_pts, lat="lat", lon="lon", color=color_col,
-                    color_discrete_map=cmap_use,
-                    hover_data={"field_type": True, "crop_type": True, "kharif_crop": True, "summer_crop": True, "taluk": True},
-                    zoom=9.3, center={"lat": 12.56, "lon": 76.88}, height=490, title=s_title,
-                )
-                fig_s.update_traces(marker=dict(size=6, opacity=0.88))
-                layers_s = []
-                if boundary_gj is not None:
-                    layers_s.append({"sourcetype": "geojson", "source": boundary_gj, "type": "line", "color": "#0F172A", "line": {"width": 2.2}})
-                fig_s.update_layout(map_style="carto-positron", map_layers=layers_s, margin=dict(l=4, r=4, t=38, b=4), paper_bgcolor="#FFFFFF")
-                st.plotly_chart(fig_s, width="stretch")
-            if leg_p.exists():
-                leg_df = load_csv_cached(str(leg_p))
-                st.dataframe(leg_df[["crop_label", "area_ha", "pct_area"]], width="stretch", hide_index=True)
+                c1, c2, c3 = st.columns([1.2, 1.0, 1.5])
+                view_mode = c1.radio("View Mode", ["Area Grid (Clean — Default)", "Field Points (Filtered)"], horizontal=True, key=f"vm_{tab_k}")
+                taluks = ["All Mandya"] + sorted(v3_pts["taluk"].dropna().unique().tolist())
+                sel_taluk = c2.selectbox("Taluk", taluks, key=f"tk_{tab_k}")
+                cat_opts = sorted(v3_pts[color_col].dropna().unique().tolist())
+                sel_cats = c3.multiselect("Filter Categories", cat_opts, default=cat_opts, key=f"fc_{tab_k}")
+
+                df_f = v3_pts[v3_pts[color_col].isin(sel_cats)] if sel_cats else v3_pts.iloc[0:0]
+                if sel_taluk != "All Mandya":
+                    df_f = df_f[df_f["taluk"] == sel_taluk]
+
+                # Map area ha/% from legend
+                area_map = {}
+                if not leg_df.empty:
+                    for _, lr in leg_df.iterrows():
+                        lbl = str(lr["crop_label"])
+                        if color_col == "field_type":
+                            if "Dual-Season" in lbl: lbl = "Double Field (Both-Season Irrigated)"
+                            elif "Single-Season" in lbl: lbl = "Single Field"
+                            elif "Fallow" in lbl: lbl = "Fallow Land"
+                        area_map[lbl] = f"{lbl} — {lr['area_ha']:,.0f} ha ({lr['pct_area']:.1f}%)"
+
+                cmap_use = field_colors if color_col == "field_type" else crop_hi_colors
+                map_col, bar_col = st.columns([2.3, 1.0], gap="medium")
+                with map_col:
+                    if len(df_f) == 0:
+                        st.info("No fields match the selected filters.")
+                    else:
+                        if view_mode == "Area Grid (Clean — Default)":
+                            g = df_f.copy()
+                            g["glat"] = (g["lat"] / 0.0135).round() * 0.0135
+                            g["glon"] = (g["lon"] / 0.0135).round() * 0.0135
+                            agg = g.groupby(["glat", "glon"], as_index=False).agg(
+                                dom_cat=(color_col, lambda s: s.mode().iloc[0]),
+                                dom_kh=("kharif_crop", lambda s: s.mode().iloc[0]),
+                                dom_su=("summer_crop", lambda s: s.mode().iloc[0]),
+                                taluk=("taluk", "first"),
+                                n_pts=("lat", "count"),
+                            )
+                            tot_ag_ha = float(leg_df["area_ha"].sum()) if not leg_df.empty else 291870.5
+                            ha_per_pt = tot_ag_ha / max(1, len(v3_pts))
+                            agg["est_ha"] = (agg["n_pts"] * ha_per_pt).round(1)
+                            agg["share_pct"] = (100.0 * agg["n_pts"] / max(1, len(df_f))).round(2)
+                            agg["legend_lbl"] = agg["dom_cat"].map(lambda c: area_map.get(c, c))
+                            cmap_leg = {area_map.get(k, k): v for k, v in cmap_use.items()}
+                            fig_s = px.scatter_map(
+                                agg, lat="glat", lon="glon", color="legend_lbl", size="est_ha", size_max=16,
+                                color_discrete_map=cmap_leg,
+                                hover_data={"dom_cat": True, "dom_kh": True, "dom_su": True, "est_ha": True, "share_pct": True, "taluk": True, "legend_lbl": False},
+                                zoom=9.05 if sel_taluk == "All Mandya" else 10.2,
+                                center={"lat": float(agg["glat"].mean()) if sel_taluk != "All Mandya" else 12.56, "lon": float(agg["glon"].mean()) if sel_taluk != "All Mandya" else 76.89},
+                                height=500, title=s_title,
+                            )
+                        else:
+                            n_thin = st.slider("Max Points", 500, 6000, 1200, step=250, key=f"sl_{tab_k}")
+                            df_p = df_f.iloc[::max(1, len(df_f) // n_thin)].copy()
+                            df_p["legend_lbl"] = df_p[color_col].map(lambda c: area_map.get(c, c))
+                            cmap_leg = {area_map.get(k, k): v for k, v in cmap_use.items()}
+                            fig_s = px.scatter_map(
+                                df_p, lat="lat", lon="lon", color="legend_lbl",
+                                color_discrete_map=cmap_leg,
+                                hover_data={"field_type": True, "kharif_crop": True, "summer_crop": True, "taluk": True, "legend_lbl": False},
+                                zoom=9.05 if sel_taluk == "All Mandya" else 10.2,
+                                center={"lat": float(df_p["lat"].mean()) if sel_taluk != "All Mandya" else 12.56, "lon": float(df_p["lon"].mean()) if sel_taluk != "All Mandya" else 76.89},
+                                height=500, title=s_title,
+                            )
+                            fig_s.update_traces(marker=dict(size=5, opacity=0.85))
+                        layers_s = [{"sourcetype": "geojson", "source": boundary_gj, "type": "line", "color": "#0F172A", "line": {"width": 2.0}}] if boundary_gj is not None else []
+                        fig_s.update_layout(
+                            map_style="carto-positron", map_layers=layers_s,
+                            margin=dict(l=4, r=4, t=36, b=55), paper_bgcolor="#FFFFFF",
+                            legend=dict(orientation="h", yanchor="top", y=-0.03, xanchor="left", x=0.0, title=None, font=dict(size=10)),
+                        )
+                        st.plotly_chart(fig_s, width="stretch")
+
+                with bar_col:
+                    if not leg_df.empty:
+                        tot_ha = float(leg_df["area_ha"].sum())
+                        st.markdown(f"<div class='kpi-card top-emerald'><div class='kpi-label'>Total Classified Area</div><div class='kpi-value'>{tot_ha:,.0f} ha</div><div class='kpi-sub'>10 m EPSG:32643 Grid</div></div>", unsafe_allow_html=True)
+                        top_b = leg_df.sort_values("area_ha", ascending=True).tail(10)
+                        fig_b = go.Figure(go.Bar(
+                            x=top_b["area_ha"], y=top_b["crop_label"], orientation="h",
+                            marker_color=[cmap_use.get(c, "#0D9488") for c in top_b["crop_label"]],
+                            text=[f"{r['area_ha']:,.0f} ha ({r['pct_area']:.1f}%)" for _, r in top_b.iterrows()],
+                            textposition="outside",
+                        ))
+                        fig_b.update_layout(
+                            title=dict(text="Area (ha) & Share (%)", font=dict(size=13, color="#0F172A")),
+                            height=380, margin=dict(l=6, r=70, t=34, b=16),
+                            paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
+                            xaxis=dict(range=[0, max(100.0, float(top_b["area_ha"].max()) * 1.45)], gridcolor="#E2E8F0"),
+                            yaxis=dict(tickfont=dict(size=10.5, color="#0F172A")),
+                        )
+                        st.plotly_chart(fig_b, width="stretch", config={"displayModeBar": False})
 
     st.markdown("#### Download Mandya 10 m GeoTIFFs (`.tif`, EPSG:32643)")
     g1, g2, g3 = st.columns(3)
