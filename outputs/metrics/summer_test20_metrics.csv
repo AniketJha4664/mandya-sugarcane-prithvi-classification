@@ -9,9 +9,9 @@ summer,1D-ResNet (ResNet-18 + Prithvi Fusion),binary,2067,0.8181,0.8181,0.818,0.
 summer,1D-ResNet (ResNet-18 + Prithvi Fusion),multiclass,2067,0.6826,0.5608,0.6868,0.847,0.7835,0.814,0.9468,0.587
 summer,L-TAE (Temporal Attention + Prithvi Fusion),binary,2067,0.8278,0.8277,0.8279,0.7713,0.887,0.8251,0.9124,0.6571
 summer,L-TAE (Temporal Attention + Prithvi Fusion),multiclass,2067,0.6473,0.5344,0.6576,0.8272,0.7381,0.7801,0.9454,0.5466
-summer,TWDTW (Sentinel-1 Only: RVI + BR),binary,2067,0.4881,0.3776,0.3557,0.4721,0.9926,0.6399,0.6392,0.05
-summer,TWDTW (Sentinel-1 Only: RVI + BR),multiclass,2067,0.4731,0.0848,0.3389,0.4769,0.9704,0.6395,0.6992,0.0704
-summer,TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),binary,2067,0.7213,0.721,0.7202,0.6558,0.8247,0.7306,0.8132,0.4497
-summer,TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),multiclass,2067,0.5694,0.2679,0.5173,0.6065,0.8627,0.7123,0.8519,0.3609
-summer,TWDTW (Sentinel-1 + Sentinel-2 Combined),binary,2067,0.6957,0.6919,0.6891,0.618,0.8796,0.7259,0.821,0.4065
-summer,TWDTW (Sentinel-1 + Sentinel-2 Combined),multiclass,2067,0.5602,0.2349,0.4894,0.5608,0.9451,0.7039,0.8367,0.3004
+summer,TWDTW (Sentinel-1 Only: RVI + BR),binary,2067,0.5327,0.4904,0.4782,0.4945,0.8955,0.6371,0.641,0.1142
+summer,TWDTW (Sentinel-1 Only: RVI + BR),multiclass,2067,0.4562,0.1,0.3562,0.4918,0.8828,0.6317,0.6826,0.1047
+summer,TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),binary,2067,0.7262,0.7261,0.7256,0.6638,0.8152,0.7318,0.8184,0.458
+summer,TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),multiclass,2067,0.5694,0.2737,0.5169,0.5985,0.9113,0.7225,0.8499,0.3451
+summer,TWDTW (Sentinel-1 + Sentinel-2 Combined),binary,2067,0.6676,0.6603,0.6561,0.5913,0.8891,0.7102,0.8084,0.3556
+summer,TWDTW (Sentinel-1 + Sentinel-2 Combined),multiclass,2067,0.5607,0.2252,0.4829,0.5551,0.9197,0.6924,0.8479,0.3045
