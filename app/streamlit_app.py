@@ -653,7 +653,7 @@ def render_mandya_map_fragment() -> None:
             if not v3_pts.empty:
                 c0, c1, c2, c3 = st.columns([1.2, 1.1, 0.9, 1.4])
                 basemap_mode = c0.radio("Basemap", ["Satellite Hybrid (Realistic)", "Blue Lakes & Roads (OSM)", "Dark Geo-AI"], horizontal=True, key=f"bm_{tab_k}")
-                view_mode = c1.radio("View Mode", ["Area Grid (Clean — Default)", "Field Points (Filtered)"], horizontal=True, key=f"vm_{tab_k}")
+                view_mode = c1.radio("View Mode", ["Field Points (Natural)", "Area Grid (Clustered)"], horizontal=True, key=f"vm_{tab_k}")
                 taluks = ["All Mandya"] + sorted(v3_pts["taluk"].dropna().unique().tolist())
                 sel_taluk = c2.selectbox("Taluk", taluks, key=f"tk_{tab_k}")
                 cat_opts = sorted(v3_pts[color_col].dropna().unique().tolist())
@@ -680,12 +680,15 @@ def render_mandya_map_fragment() -> None:
                     if len(df_f) == 0:
                         st.info("No fields match the selected filters.")
                     else:
-                        if view_mode == "Area Grid (Clean — Default)":
+                        if view_mode == "Area Grid (Clustered)":
                             g = df_f.copy()
                             g["glat"] = (g["lat"] / 0.0135).round() * 0.0135
                             g["glon"] = (g["lon"] / 0.0135).round() * 0.0135
                             agg = g.groupby(["glat", "glon"], as_index=False).agg(
+                                c_lat=("lat", "mean"),
+                                c_lon=("lon", "mean"),
                                 dom_cat=(color_col, lambda s: s.mode().iloc[0]),
+                                dom_ft=("field_type", lambda s: s.mode().iloc[0]),
                                 dom_kh=("kharif_crop", lambda s: s.mode().iloc[0]),
                                 dom_su=("summer_crop", lambda s: s.mode().iloc[0]),
                                 taluk=("taluk", "first"),
@@ -698,11 +701,11 @@ def render_mandya_map_fragment() -> None:
                             agg["legend_lbl"] = agg["dom_cat"].map(lambda c: area_map.get(c, c))
                             cmap_leg = {area_map.get(k, k): v for k, v in cmap_use.items()}
                             fig_s = px.scatter_map(
-                                agg, lat="glat", lon="glon", color="legend_lbl", size="est_ha", size_max=16,
+                                agg, lat="c_lat", lon="c_lon", color="legend_lbl", size="est_ha", size_max=16,
                                 color_discrete_map=cmap_leg,
-                                custom_data=["dom_cat", "dom_kh", "dom_su", "est_ha", "share_pct", "taluk"],
+                                custom_data=["dom_ft", "dom_kh", "dom_su", "est_ha", "share_pct", "taluk"],
                                 zoom=9.05 if sel_taluk == "All Mandya" else 10.2,
-                                center={"lat": float(agg["glat"].mean()) if sel_taluk != "All Mandya" else 12.56, "lon": float(agg["glon"].mean()) if sel_taluk != "All Mandya" else 76.89},
+                                center={"lat": float(agg["c_lat"].mean()) if sel_taluk != "All Mandya" else 12.56, "lon": float(agg["c_lon"].mean()) if sel_taluk != "All Mandya" else 76.89},
                                 height=560,
                             )
                             fig_s.update_traces(
@@ -717,7 +720,7 @@ def render_mandya_map_fragment() -> None:
                                 ),
                             )
                         else:
-                            n_thin = st.slider("Max Points", 500, 6000, 1200, step=250, key=f"sl_{tab_k}")
+                            n_thin = st.slider("Max Points", 500, 6000, 1500, step=250, key=f"sl_{tab_k}")
                             df_p = df_f.iloc[::max(1, len(df_f) // n_thin)].copy()
                             df_p["legend_lbl"] = df_p[color_col].map(lambda c: area_map.get(c, c))
                             cmap_leg = {area_map.get(k, k): v for k, v in cmap_use.items()}
@@ -742,7 +745,7 @@ def render_mandya_map_fragment() -> None:
                         if basemap_mode == "Satellite Hybrid (Realistic)":
                             map_st = "white-bg"
                             layers_s.append({"below": "traces", "sourcetype": "raster", "sourceattribution": "Esri World Imagery", "source": ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"]})
-                            layers_s.append({"below": "traces", "sourcetype": "raster", "sourceattribution": "Carto", "source": ["https://basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{y}/{x}.png"]})
+                            layers_s.append({"below": "traces", "sourcetype": "raster", "sourceattribution": "Esri Reference", "source": ["https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}"]})
                             bnd_col = "#38BDF8"
                         elif basemap_mode == "Blue Lakes & Roads (OSM)":
                             map_st = "open-street-map"
