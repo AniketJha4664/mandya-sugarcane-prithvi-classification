@@ -651,7 +651,8 @@ def render_mandya_map_fragment() -> None:
             leg_p = MAPS_DIR / leg_name
             leg_df = load_csv_cached(str(leg_p)) if leg_p.exists() else pd.DataFrame()
             if not v3_pts.empty:
-                c1, c2, c3 = st.columns([1.2, 1.0, 1.5])
+                c0, c1, c2, c3 = st.columns([1.2, 1.1, 0.9, 1.4])
+                basemap_mode = c0.radio("Basemap", ["Satellite Hybrid (Realistic)", "Blue Lakes & Roads (OSM)", "Dark Geo-AI"], horizontal=True, key=f"bm_{tab_k}")
                 view_mode = c1.radio("View Mode", ["Area Grid (Clean — Default)", "Field Points (Filtered)"], horizontal=True, key=f"vm_{tab_k}")
                 taluks = ["All Mandya"] + sorted(v3_pts["taluk"].dropna().unique().tolist())
                 sel_taluk = c2.selectbox("Taluk", taluks, key=f"tk_{tab_k}")
@@ -699,10 +700,21 @@ def render_mandya_map_fragment() -> None:
                             fig_s = px.scatter_map(
                                 agg, lat="glat", lon="glon", color="legend_lbl", size="est_ha", size_max=16,
                                 color_discrete_map=cmap_leg,
-                                hover_data={"dom_cat": True, "dom_kh": True, "dom_su": True, "est_ha": True, "share_pct": True, "taluk": True, "legend_lbl": False},
+                                custom_data=["dom_cat", "dom_kh", "dom_su", "est_ha", "share_pct", "taluk"],
                                 zoom=9.05 if sel_taluk == "All Mandya" else 10.2,
                                 center={"lat": float(agg["glat"].mean()) if sel_taluk != "All Mandya" else 12.56, "lon": float(agg["glon"].mean()) if sel_taluk != "All Mandya" else 76.89},
-                                height=500, title=s_title,
+                                height=560,
+                            )
+                            fig_s.update_traces(
+                                marker=dict(opacity=0.88),
+                                hovertemplate=(
+                                    "<b>Field Type:</b> %{customdata[0]}<br>"
+                                    "<b>Kharif Crop:</b> %{customdata[1]}<br>"
+                                    "<b>Summer Crop:</b> %{customdata[2]}<br>"
+                                    "<b>Estimated Area (ha):</b> %{customdata[3]:,.1f} ha<br>"
+                                    "<b>District Share (%):</b> %{customdata[4]:.2f}%<br>"
+                                    "<b>Taluk:</b> %{customdata[5]}<extra></extra>"
+                                ),
                             )
                         else:
                             n_thin = st.slider("Max Points", 500, 6000, 1200, step=250, key=f"sl_{tab_k}")
@@ -712,16 +724,37 @@ def render_mandya_map_fragment() -> None:
                             fig_s = px.scatter_map(
                                 df_p, lat="lat", lon="lon", color="legend_lbl",
                                 color_discrete_map=cmap_leg,
-                                hover_data={"field_type": True, "kharif_crop": True, "summer_crop": True, "taluk": True, "legend_lbl": False},
+                                custom_data=["field_type", "kharif_crop", "summer_crop", "taluk"],
                                 zoom=9.05 if sel_taluk == "All Mandya" else 10.2,
                                 center={"lat": float(df_p["lat"].mean()) if sel_taluk != "All Mandya" else 12.56, "lon": float(df_p["lon"].mean()) if sel_taluk != "All Mandya" else 76.89},
-                                height=500, title=s_title,
+                                height=560,
                             )
-                            fig_s.update_traces(marker=dict(size=5, opacity=0.85))
-                        layers_s = [{"sourcetype": "geojson", "source": boundary_gj, "type": "line", "color": "#0F172A", "line": {"width": 2.0}}] if boundary_gj is not None else []
+                            fig_s.update_traces(
+                                marker=dict(size=5, opacity=0.88),
+                                hovertemplate=(
+                                    "<b>Field Type:</b> %{customdata[0]}<br>"
+                                    "<b>Kharif Crop:</b> %{customdata[1]}<br>"
+                                    "<b>Summer Crop:</b> %{customdata[2]}<br>"
+                                    "<b>Taluk:</b> %{customdata[3]}<extra></extra>"
+                                ),
+                            )
+                        layers_s = []
+                        if basemap_mode == "Satellite Hybrid (Realistic)":
+                            map_st = "white-bg"
+                            layers_s.append({"below": "traces", "sourcetype": "raster", "sourceattribution": "Esri World Imagery", "source": ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"]})
+                            layers_s.append({"below": "traces", "sourcetype": "raster", "sourceattribution": "Carto", "source": ["https://basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{y}/{x}.png"]})
+                            bnd_col = "#38BDF8"
+                        elif basemap_mode == "Blue Lakes & Roads (OSM)":
+                            map_st = "open-street-map"
+                            bnd_col = "#0F172A"
+                        else:
+                            map_st = "carto-darkmatter"
+                            bnd_col = "#38BDF8"
+                        if boundary_gj is not None:
+                            layers_s.append({"sourcetype": "geojson", "source": boundary_gj, "type": "line", "color": bnd_col, "line": {"width": 2.8}})
                         fig_s.update_layout(
-                            map_style="carto-positron", map_layers=layers_s,
-                            margin=dict(l=4, r=4, t=36, b=55), paper_bgcolor="#FFFFFF",
+                            map_style=map_st, map_layers=layers_s,
+                            margin=dict(l=0, r=0, t=10, b=0), paper_bgcolor="#FFFFFF",
                             legend=dict(orientation="h", yanchor="top", y=-0.03, xanchor="left", x=0.0, title=None, font=dict(size=10)),
                         )
                         st.plotly_chart(fig_s, width="stretch")
