@@ -9,9 +9,9 @@ kharif,1D-ResNet (ResNet-18 + Prithvi Fusion),binary,2162,0.8515,0.8492,0.8515,0
 kharif,1D-ResNet (ResNet-18 + Prithvi Fusion),multiclass,2162,0.691,0.6003,0.697,0.8907,0.8004,0.8432,0.9659,0.6105
 kharif,L-TAE (Temporal Attention + Prithvi Fusion),binary,2162,0.8552,0.8537,0.8555,0.8196,0.8585,0.8386,0.9336,0.7075
 kharif,L-TAE (Temporal Attention + Prithvi Fusion),multiclass,2162,0.6767,0.5715,0.6819,0.8909,0.793,0.8391,0.9673,0.5932
-kharif,TWDTW (Sentinel-1 Only: RVI + BR),binary,2162,0.6073,0.6012,0.5951,0.5331,0.8342,0.6505,0.7378,0.2491
-kharif,TWDTW (Sentinel-1 Only: RVI + BR),multiclass,2162,0.4445,0.106,0.3384,0.4875,0.905,0.6336,0.7519,0.1199
-kharif,TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),binary,2162,0.7049,0.7049,0.7051,0.6284,0.7983,0.7033,0.7883,0.4179
-kharif,TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),multiclass,2162,0.513,0.2421,0.4654,0.6049,0.8405,0.7035,0.837,0.3098
-kharif,TWDTW (Sentinel-1 + Sentinel-2 Combined),binary,2162,0.7165,0.716,0.7146,0.6283,0.8638,0.7274,0.838,0.4469
-kharif,TWDTW (Sentinel-1 + Sentinel-2 Combined),multiclass,2162,0.5352,0.2672,0.4771,0.587,0.8976,0.7098,0.8612,0.321
+kharif,TWDTW (Sentinel-1 Only: RVI + BR),binary,2162,0.6647,0.6645,0.6638,0.5884,0.7804,0.6709,0.7603,0.3425
+kharif,TWDTW (Sentinel-1 Only: RVI + BR),multiclass,2162,0.4491,0.0921,0.3405,0.485,0.9197,0.6351,0.771,0.1165
+kharif,TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),binary,2162,0.7118,0.7117,0.7125,0.6394,0.7846,0.7046,0.8062,0.429
+kharif,TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI),multiclass,2162,0.506,0.206,0.4345,0.5632,0.8944,0.6911,0.8442,0.2665
+kharif,TWDTW (Sentinel-1 + Sentinel-2 Combined),binary,2162,0.7414,0.7403,0.7424,0.6806,0.7719,0.7234,0.8346,0.4825
+kharif,TWDTW (Sentinel-1 + Sentinel-2 Combined),multiclass,2162,0.5333,0.2721,0.4662,0.5642,0.9324,0.703,0.8671,0.2983

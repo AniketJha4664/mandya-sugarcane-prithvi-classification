@@ -27,6 +27,7 @@ import torch.nn.functional as F
 import xgboost as xgb
 from numba import njit, prange
 from scipy.signal import savgol_filter
+from sklearn.cluster import MiniBatchKMeans
 from sklearn.decomposition import PCA
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
@@ -360,19 +361,14 @@ def _compute_doy_time_weights(doys: np.ndarray, alpha: float, beta: float) -> np
 
 
 def _build_twdtw_channels(X_seq: np.ndarray, mode_key: str, season: str = "kharif") -> tuple[np.ndarray, np.ndarray]:
-    """Smooth (Savitzky-Golay w=5, p=2), per-pixel robust z-score, and sensor-weighted [levels + derivatives]."""
+    """Smooth (Savitzky-Golay w=5, p=2) [levels + derivatives] without per-pixel z-scoring (preserves amplitude)."""
     sm = savgol_filter(X_seq.astype(np.float64), window_length=5, polyorder=2, axis=1)
-    # Per-pixel robust z-score normalization (median / IQR)
-    med = np.median(sm, axis=1, keepdims=True)
-    q75, q25 = np.percentile(sm, 75, axis=1, keepdims=True), np.percentile(sm, 25, axis=1, keepdims=True)
-    iqr = np.where((q75 - q25) > 1e-6, q75 - q25, 1.0)
-    rz = (sm - med) / iqr
     grad = np.gradient(sm, axis=1)
     if mode_key == "twdtw_s1":
-        ch = np.stack([sm[:, :, 0], sm[:, :, 1], rz[:, :, 0], rz[:, :, 1], grad[:, :, 0], grad[:, :, 1]], axis=-1)
+        ch = np.stack([sm[:, :, 0], sm[:, :, 1], grad[:, :, 0], grad[:, :, 1]], axis=-1)
         base = sm[:, :, [0, 1]]
     elif mode_key == "twdtw_s2":
-        ch = np.stack([sm[:, :, 2], sm[:, :, 3], sm[:, :, 4], rz[:, :, 2], rz[:, :, 3], grad[:, :, 2], grad[:, :, 3]], axis=-1)
+        ch = np.stack([sm[:, :, 2], sm[:, :, 3], sm[:, :, 4], grad[:, :, 2], grad[:, :, 3]], axis=-1)
         base = sm[:, :, [2, 3, 4]]
     else:
         w_s1, w_s2 = (0.40, 0.60) if season == "kharif" else (0.25, 0.75)
@@ -396,18 +392,20 @@ def _extract_dissimilarity_features(
     proto_slices: list[tuple[int, int]],
     sensor_stats: np.ndarray,
 ) -> np.ndarray:
-    """Build [all proto dists, per-class min, mean, margin, sensor seasonal stats]."""
+    """Build [all proto dists, per-class min, 2nd-min, mean, margin, sensor seasonal stats]."""
     n = raw_d.shape[0]
     n_cls = len(proto_slices)
     c_min = np.empty((n, n_cls), dtype=np.float32)
+    c_min2 = np.empty((n, n_cls), dtype=np.float32)
     c_mean = np.empty((n, n_cls), dtype=np.float32)
     for c, (s, e) in enumerate(proto_slices):
         block = raw_d[:, s:e]
         c_min[:, c] = block.min(axis=1)
+        c_min2[:, c] = np.partition(block, 1, axis=1)[:, 1] if block.shape[1] > 1 else c_min[:, c]
         c_mean[:, c] = block.mean(axis=1)
     g_min = c_min.min(axis=1, keepdims=True)
     margin = c_min - g_min
-    return np.hstack([raw_d.astype(np.float32), c_min, c_mean, margin, sensor_stats]).astype(np.float32)
+    return np.hstack([raw_d.astype(np.float32), c_min, c_min2, c_mean, margin, sensor_stats]).astype(np.float32)
 
 
 def _fit_prototypes(
@@ -416,10 +414,16 @@ def _fit_prototypes(
     protos_list = []
     slices: list[tuple[int, int]] = []
     pos = 0
+    _, t_steps, n_ch = X_z.shape
     for c in range(n_classes):
         Xc = X_z[y_mc == c]
         k = k_per_class[c]
-        pr = prod_mod._compute_kmedoids_5(Xc, k=k, max_pts=350)
+        if len(Xc) <= k:
+            pr = np.stack([Xc[i % len(Xc)] for i in range(k)], axis=0)
+        else:
+            km = MiniBatchKMeans(n_clusters=k, random_state=RANDOM_STATE, n_init=3, batch_size=256)
+            km.fit(Xc.reshape(len(Xc), -1))
+            pr = km.cluster_centers_.reshape(k, t_steps, n_ch)
         protos_list.append(pr)
         slices.append((pos, pos + k))
         pos += k
@@ -453,7 +457,7 @@ def upgrade_twdtw_season(season: str, steps: list[int], doys: np.ndarray) -> pd.
 
     skf = StratifiedKFold(n_splits=3, shuffle=True, random_state=RANDOM_STATE)
     cv_splits = list(skf.split(np.zeros(len(y_mc_tr)), y_mc_tr))
-    k_per_class = [min(5, max(2, int((y_mc_tr == c).sum()) // 20)) for c in range(n_classes)]
+    k_per_class = [min(8, max(3, int((y_mc_tr == c).sum()) // 15)) for c in range(n_classes)]
 
     rows: list[dict[str, Any]] = []
     for m_key, m_disp in [
@@ -472,8 +476,8 @@ def upgrade_twdtw_season(season: str, steps: list[int], doys: np.ndarray) -> pd.
         X_te_z = np.ascontiguousarray((X_ch_te - mu_full) / sd_full)
         protos_full, slices_full = _fit_prototypes(X_tr_z_full, y_mc_tr, n_classes, k_per_class)
 
-        best_beta, best_cv_sc, best_oof_X = 45.0, -1.0, None
-        for beta in [30.0, 45.0]:
+        best_beta, best_cv_sc, best_oof_X = 35.0, -1.0, None
+        for beta in [35.0]:
             wt = _compute_doy_time_weights(doys, alpha=0.10, beta=beta)
             # Compute strictly out-of-fold dissimilarity features on 80% train
             oof_feats = None
