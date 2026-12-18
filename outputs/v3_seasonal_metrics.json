@@ -173,14 +173,14 @@
       "model": "TWDTW (Sentinel-1 Only: RVI + BR)",
       "task": "binary",
       "n_test": 2162,
-      "oa": 0.7183,
-      "macro_f1": 0.7033,
-      "weighted_f1": 0.7115,
-      "sugarcane_precision": 0.7321,
-      "sugarcane_recall": 0.5628,
-      "sugarcane_f1": 0.6364,
-      "roc_auc": 0.7792,
-      "kappa": 0.4129
+      "oa": 0.7206,
+      "macro_f1": 0.704,
+      "weighted_f1": 0.7127,
+      "sugarcane_precision": 0.744,
+      "sugarcane_recall": 0.5523,
+      "sugarcane_f1": 0.6339,
+      "roc_auc": 0.7801,
+      "kappa": 0.4159
     },
     {
       "season": "kharif",
@@ -243,14 +243,14 @@
       "model": "TWDTW (Sentinel-1 + Sentinel-2 Combined)",
       "task": "multiclass",
       "n_test": 2162,
-      "oa": 0.5934,
-      "macro_f1": 0.4051,
-      "weighted_f1": 0.5874,
-      "sugarcane_precision": 0.7864,
-      "sugarcane_recall": 0.8163,
-      "sugarcane_f1": 0.801,
-      "roc_auc": 0.9017,
-      "kappa": 0.4705
+      "oa": 0.5962,
+      "macro_f1": 0.4125,
+      "weighted_f1": 0.5879,
+      "sugarcane_precision": 0.7784,
+      "sugarcane_recall": 0.8237,
+      "sugarcane_f1": 0.8004,
+      "roc_auc": 0.9044,
+      "kappa": 0.4722
     }
   ],
   "summer": [
@@ -441,14 +441,14 @@
       "model": "TWDTW (Sentinel-1 Only: RVI + BR)",
       "task": "multiclass",
       "n_test": 2067,
-      "oa": 0.4078,
-      "macro_f1": 0.1668,
-      "weighted_f1": 0.3887,
-      "sugarcane_precision": 0.5651,
-      "sugarcane_recall": 0.642,
-      "sugarcane_f1": 0.6011,
-      "roc_auc": 0.7187,
-      "kappa": 0.1848
+      "oa": 0.4233,
+      "macro_f1": 0.1561,
+      "weighted_f1": 0.3937,
+      "sugarcane_precision": 0.5608,
+      "sugarcane_recall": 0.6917,
+      "sugarcane_f1": 0.6194,
+      "roc_auc": 0.716,
+      "kappa": 0.187
     },
     {
       "season": "summer",
