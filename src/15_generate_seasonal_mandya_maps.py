@@ -174,8 +174,10 @@ def main() -> None:
     X_su = np.nan_to_num(stack_100[10:20, ys, xs].T, nan=0.0).astype(np.float32)
     p_kh = clf_kh.predict(X_kh).astype(np.uint8)
     su_probs = clf_su.predict_proba(X_su)
-    if "Paddy" in su_classes:
-        su_probs[:, su_classes.index("Paddy")] = -1.0
+    summer_allowed = {"Cowpea", "Bengalgram", "Sorghum", "Sunflower", "Groundnut", "Maize", "Ragi", "Wheat", "Sugarcane", "Coconut", "Arecanut", "Fallow"}
+    for ci, cname in enumerate(su_classes):
+        if cname not in summer_allowed and ci < su_probs.shape[1]:
+            su_probs[:, ci] = -1.0
     p_su = np.argmax(su_probs, axis=1).astype(np.uint8)
 
     kh_ndvi_max = np.maximum(X_kh[:, 2], X_kh[:, 7])

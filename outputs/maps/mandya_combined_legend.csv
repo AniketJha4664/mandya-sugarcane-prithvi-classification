@@ -1,4 +1,4 @@
 class_id,crop_label,hex_color,pixels,area_ha,pct_area
-1,Dual-Season Rotation (Different Crops),#00C853,14745095,147450.95,50.52
-2,Single-Season / Perennial Only,#FFB300,12848232,128482.32,44.02
-3,Fallow Land (Both Seasons),#94A3B8,1593725,15937.25,5.46
+1,Dual-Season Rotation (Different Crops),#00C853,14739176,147391.76,50.5
+2,Single-Season / Perennial Only,#FFB300,12853951,128539.51,44.04
+3,Fallow Land (Both Seasons),#94A3B8,1593925,15939.25,5.46

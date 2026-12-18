@@ -17,21 +17,21 @@ kharif_crops,Tobacco,855599,8555.99,2.93
 kharif_crops,Tur,5512,55.12,0.02
 kharif_crops,Urad,33110,331.1,0.11
 summer_crops,Arecanut,71878,718.78,0.25
-summer_crops,Bengalgram,1638,16.38,0.01
-summer_crops,Coconut,2261084,22610.84,7.75
-summer_crops,Cotton,11673,116.73,0.04
-summer_crops,Cowpea,1641448,16414.48,5.62
-summer_crops,Ginger,10187,101.87,0.03
-summer_crops,Groundnut,120150,1201.5,0.41
-summer_crops,Maize,8020491,80204.91,27.48
+summer_crops,Bengalgram,2014,20.14,0.01
+summer_crops,Coconut,2261155,22611.55,7.75
+summer_crops,Cotton,0,0.0,0.0
+summer_crops,Cowpea,1642371,16423.71,5.63
+summer_crops,Ginger,0,0.0,0.0
+summer_crops,Groundnut,121471,1214.71,0.42
+summer_crops,Maize,8031787,80317.87,27.52
 summer_crops,Paddy,0,0.0,0.0
-summer_crops,Ragi,903233,9032.33,3.09
-summer_crops,Sorghum,75896,758.96,0.26
-summer_crops,Sugarcane,8685483,86854.83,29.76
-summer_crops,Sunflower,158958,1589.58,0.54
-summer_crops,Tur,4475,44.75,0.02
-summer_crops,Wheat,1309,13.09,0.0
-summer_crops,Fallow,7219149,72191.49,24.73
-combined_3cat,Dual-Season Rotation (Different Crops),14745095,147450.95,50.52
-combined_3cat,Single-Season / Perennial Only,12848232,128482.32,44.02
-combined_3cat,Fallow Land (Both Seasons),1593725,15937.25,5.46
+summer_crops,Ragi,905762,9057.62,3.1
+summer_crops,Sorghum,77987,779.87,0.27
+summer_crops,Sugarcane,8692242,86922.42,29.78
+summer_crops,Sunflower,159146,1591.46,0.55
+summer_crops,Tur,0,0.0,0.0
+summer_crops,Wheat,1609,16.09,0.01
+summer_crops,Fallow,7219630,72196.3,24.74
+combined_3cat,Dual-Season Rotation (Different Crops),14739176,147391.76,50.5
+combined_3cat,Single-Season / Perennial Only,12853951,128539.51,44.04
+combined_3cat,Fallow Land (Both Seasons),1593925,15939.25,5.46

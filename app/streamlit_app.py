@@ -658,12 +658,23 @@ def render_mandya_map_fragment() -> None:
                     layers_s.append({"sourcetype": "geojson", "source": boundary_gj, "type": "line", "color": "#0F172A", "line": {"width": 2.2}})
                 fig_s.update_layout(map_style="carto-positron", map_layers=layers_s, margin=dict(l=4, r=4, t=38, b=4), paper_bgcolor="#FFFFFF")
                 st.plotly_chart(fig_s, width="stretch")
-            c_dl, c_tb = st.columns([1.0, 1.4])
-            if tif_p.exists():
-                c_dl.download_button(f"Download {tif_name}", data=tif_p.read_bytes(), file_name=tif_name, mime="image/tiff", width="stretch")
             if leg_p.exists():
                 leg_df = load_csv_cached(str(leg_p))
-                c_tb.dataframe(leg_df[["crop_label", "area_ha", "pct_area"]], width="stretch", hide_index=True)
+                st.dataframe(leg_df[["crop_label", "area_ha", "pct_area"]], width="stretch", hide_index=True)
+
+    st.markdown("#### Download Mandya 10 m GeoTIFFs (`.tif`, EPSG:32643)")
+    g1, g2, g3 = st.columns(3)
+    rel_base = "https://github.com/AniketJha4664/mandya-sugarcane-prithvi-classification/releases/download/v3.1.1"
+    for col_g, lbl_g, fn_g in [
+        (g1, "Download Kharif 10 m GeoTIFF", "mandya_kharif_2025_10m.tif"),
+        (g2, "Download Summer 10 m GeoTIFF", "mandya_summer_2026_10m.tif"),
+        (g3, "Download Combined 3-Category 10 m GeoTIFF", "mandya_combined_3cat_10m.tif"),
+    ]:
+        lp = MAPS_DIR / fn_g
+        if lp.exists():
+            col_g.download_button(lbl_g, data=lp.read_bytes(), file_name=fn_g, mime="image/tiff", width="stretch", key=f"dl_{fn_g}")
+        else:
+            col_g.link_button(lbl_g, url=f"{rel_base}/{fn_g}", width="stretch")
 
     area_csv = METRICS_DIR / "mandya_area_stats.csv"
     legend_csv = MAPS_DIR / "mandya_class_legend.csv"

@@ -128,51 +128,51 @@
   {
     "section": "summer_crops",
     "category": "Bengalgram",
-    "pixels": 1638,
-    "area_ha": 16.38,
+    "pixels": 2014,
+    "area_ha": 20.14,
     "pct_area": 0.01
   },
   {
     "section": "summer_crops",
     "category": "Coconut",
-    "pixels": 2261084,
-    "area_ha": 22610.84,
+    "pixels": 2261155,
+    "area_ha": 22611.55,
     "pct_area": 7.75
   },
   {
     "section": "summer_crops",
     "category": "Cotton",
-    "pixels": 11673,
-    "area_ha": 116.73,
-    "pct_area": 0.04
+    "pixels": 0,
+    "area_ha": 0.0,
+    "pct_area": 0.0
   },
   {
     "section": "summer_crops",
     "category": "Cowpea",
-    "pixels": 1641448,
-    "area_ha": 16414.48,
-    "pct_area": 5.62
+    "pixels": 1642371,
+    "area_ha": 16423.71,
+    "pct_area": 5.63
   },
   {
     "section": "summer_crops",
     "category": "Ginger",
-    "pixels": 10187,
-    "area_ha": 101.87,
-    "pct_area": 0.03
+    "pixels": 0,
+    "area_ha": 0.0,
+    "pct_area": 0.0
   },
   {
     "section": "summer_crops",
     "category": "Groundnut",
-    "pixels": 120150,
-    "area_ha": 1201.5,
-    "pct_area": 0.41
+    "pixels": 121471,
+    "area_ha": 1214.71,
+    "pct_area": 0.42
   },
   {
     "section": "summer_crops",
     "category": "Maize",
-    "pixels": 8020491,
-    "area_ha": 80204.91,
-    "pct_area": 27.48
+    "pixels": 8031787,
+    "area_ha": 80317.87,
+    "pct_area": 27.52
   },
   {
     "section": "summer_crops",
@@ -184,71 +184,71 @@
   {
     "section": "summer_crops",
     "category": "Ragi",
-    "pixels": 903233,
-    "area_ha": 9032.33,
-    "pct_area": 3.09
+    "pixels": 905762,
+    "area_ha": 9057.62,
+    "pct_area": 3.1
   },
   {
     "section": "summer_crops",
     "category": "Sorghum",
-    "pixels": 75896,
-    "area_ha": 758.96,
-    "pct_area": 0.26
+    "pixels": 77987,
+    "area_ha": 779.87,
+    "pct_area": 0.27
   },
   {
     "section": "summer_crops",
     "category": "Sugarcane",
-    "pixels": 8685483,
-    "area_ha": 86854.83,
-    "pct_area": 29.76
+    "pixels": 8692242,
+    "area_ha": 86922.42,
+    "pct_area": 29.78
   },
   {
     "section": "summer_crops",
     "category": "Sunflower",
-    "pixels": 158958,
-    "area_ha": 1589.58,
-    "pct_area": 0.54
+    "pixels": 159146,
+    "area_ha": 1591.46,
+    "pct_area": 0.55
   },
   {
     "section": "summer_crops",
     "category": "Tur",
-    "pixels": 4475,
-    "area_ha": 44.75,
-    "pct_area": 0.02
-  },
-  {
-    "section": "summer_crops",
-    "category": "Wheat",
-    "pixels": 1309,
-    "area_ha": 13.09,
+    "pixels": 0,
+    "area_ha": 0.0,
     "pct_area": 0.0
   },
   {
     "section": "summer_crops",
+    "category": "Wheat",
+    "pixels": 1609,
+    "area_ha": 16.09,
+    "pct_area": 0.01
+  },
+  {
+    "section": "summer_crops",
     "category": "Fallow",
-    "pixels": 7219149,
-    "area_ha": 72191.49,
-    "pct_area": 24.73
+    "pixels": 7219630,
+    "area_ha": 72196.3,
+    "pct_area": 24.74
   },
   {
     "section": "combined_3cat",
     "category": "Dual-Season Rotation (Different Crops)",
-    "pixels": 14745095,
-    "area_ha": 147450.95,
-    "pct_area": 50.52
+    "pixels": 14739176,
+    "area_ha": 147391.76,
+    "pct_area": 50.5
   },
   {
     "section": "combined_3cat",
     "category": "Single-Season / Perennial Only",
-    "pixels": 12848232,
-    "area_ha": 128482.32,
-    "pct_area": 44.02
+    "pixels": 12853951,
+    "area_ha": 128539.51,
+    "pct_area": 44.04
   },
   {
     "section": "combined_3cat",
     "category": "Fallow Land (Both Seasons)",
-    "pixels": 1593725,
-    "area_ha": 15937.25,
+    "pixels": 1593925,
+    "area_ha": 15939.25,
     "pct_area": 5.46
   }
 ]
