@@ -1,0 +1,23 @@
+crop_label,crop_season_role,kharif_total,kharif_train_80,kharif_test_20,summer_total,summer_train_80,summer_test_20
+Arecanut,Summer-Only,0,0,0,70,56,14
+Bajra,Kharif-Only,290,232,58,0,0,0
+Bengalgram,Summer-Only,0,0,0,387,310,77
+Chilli,Kharif-Only,296,237,59,0,0,0
+Coconut,Kharif-Only,296,237,59,0,0,0
+Cotton,Dual-Season / Perennial,837,669,168,299,239,60
+Cowpea,Summer-Only,0,0,0,270,216,54
+Fallow,Kharif-Only,94,75,19,0,0,0
+Ginger,Dual-Season / Perennial,139,111,28,61,49,12
+Greengram,Kharif-Only,357,286,71,0,0,0
+Groundnut,Dual-Season / Perennial,37,30,7,694,555,139
+Maize,Dual-Season / Perennial,869,695,174,837,670,167
+Paddy,Dual-Season / Perennial,828,662,166,1364,1091,273
+Ragi,Dual-Season / Perennial,512,409,103,295,236,59
+Sorghum,Summer-Only,0,0,0,459,367,92
+Soyabean,Kharif-Only,951,761,190,0,0,0
+Sugarcane,Dual-Season / Perennial,2043,1634,409,2794,2235,559
+Sunflower,Summer-Only,0,0,0,300,240,60
+Tobacco,Kharif-Only,166,133,33,0,0,0
+Tur,Dual-Season / Perennial,100,80,20,160,128,32
+Urad,Kharif-Only,232,186,46,0,0,0
+Wheat,Summer-Only,0,0,0,109,87,22

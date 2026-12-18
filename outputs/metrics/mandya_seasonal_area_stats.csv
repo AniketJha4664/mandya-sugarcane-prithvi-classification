@@ -1,0 +1,35 @@
+section,category,pixels,area_ha,pct_area
+kharif_crops,Bajra,2418,2418.0,0.6
+kharif_crops,Chilli,2765,2765.0,0.69
+kharif_crops,Coconut,75601,75601.0,18.85
+kharif_crops,Cotton,25858,25858.0,6.45
+kharif_crops,Fallow,2292,2292.0,0.57
+kharif_crops,Ginger,5412,5412.0,1.35
+kharif_crops,Greengram,1432,1432.0,0.36
+kharif_crops,Groundnut,0,0.0,0.0
+kharif_crops,Maize,120307,120307.0,30.0
+kharif_crops,Paddy,13333,13333.0,3.32
+kharif_crops,Ragi,59927,59927.0,14.94
+kharif_crops,Soyabean,6355,6355.0,1.58
+kharif_crops,Sugarcane,81799,81799.0,20.4
+kharif_crops,Tobacco,3461,3461.0,0.86
+kharif_crops,Tur,9,9.0,0.0
+kharif_crops,Urad,51,51.0,0.01
+summer_crops,Arecanut,710,710.0,0.18
+summer_crops,Bengalgram,71,71.0,0.02
+summer_crops,Cotton,124,124.0,0.03
+summer_crops,Cowpea,22305,22305.0,5.56
+summer_crops,Ginger,14,14.0,0.0
+summer_crops,Groundnut,1116,1116.0,0.28
+summer_crops,Maize,233352,233352.0,58.19
+summer_crops,Paddy,31976,31976.0,7.97
+summer_crops,Ragi,8935,8935.0,2.23
+summer_crops,Sorghum,3432,3432.0,0.86
+summer_crops,Sugarcane,79706,79706.0,19.88
+summer_crops,Sunflower,389,389.0,0.1
+summer_crops,Tur,0,0.0,0.0
+summer_crops,Wheat,1,1.0,0.0
+summer_crops,Fallow,18889,18889.0,4.71
+combined_3cat,Dual-Season Rotation (Different Crops),278302,278302.0,69.4
+combined_3cat,Single-Season Cropped Only,121482,121482.0,30.29
+combined_3cat,Fallow Land (Both Seasons),1236,1236.0,0.31

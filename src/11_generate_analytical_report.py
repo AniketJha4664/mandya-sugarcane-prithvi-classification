@@ -248,6 +248,23 @@ def build_docx_report(
             doc.add_paragraph(cap).runs[0].bold = True
             doc.add_picture(str(fp), width=Inches(6.8))
 
+    # Dual-Season Sections (Kharif, Summer, Season Attribution, Combined 3-Category Area)
+    kh_p = METRICS_DIR / "kharif_test20_metrics.csv"
+    su_p = METRICS_DIR / "summer_test20_metrics.csv"
+    sa_p = METRICS_DIR / "season_attribution_metrics.csv"
+    ms_p = METRICS_DIR / "mandya_seasonal_area_stats.csv"
+    if kh_p.exists() and su_p.exists():
+        doc.add_heading("7. Dual-Season Evaluation: Kharif (Jul-Dec) Locked 20% Holdout", level=1)
+        _add_styled_docx_table(doc, pd.read_csv(kh_p))
+        doc.add_heading("8. Dual-Season Evaluation: Summer (Jan-May) Locked 20% Holdout", level=1)
+        _add_styled_docx_table(doc, pd.read_csv(su_p))
+    if sa_p.exists():
+        doc.add_heading("9. Season Attribution Verification (Kharif vs. Summer)", level=1)
+        _add_styled_docx_table(doc, pd.read_csv(sa_p))
+    if ms_p.exists():
+        doc.add_heading("10. Mandya Combined 3-Category & Seasonal Area Breakdown", level=1)
+        _add_styled_docx_table(doc, pd.read_csv(ms_p))
+
     doc.save(out_docx)
 
 

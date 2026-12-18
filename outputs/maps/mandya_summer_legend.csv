@@ -1,0 +1,16 @@
+class_id,crop_label,hex_color,pixels,area_ha,pct_area
+0,Arecanut,#059669,710,710.0,0.18
+1,Bengalgram,#F43F5E,71,71.0,0.02
+2,Cotton,#7C4DFF,124,124.0,0.03
+3,Cowpea,#00B8D4,22305,22305.0,5.56
+4,Ginger,#EC4899,14,14.0,0.0
+5,Groundnut,#FACC15,1116,1116.0,0.28
+6,Maize,#2979FF,233352,233352.0,58.19
+7,Paddy,#FFB300,31976,31976.0,7.97
+8,Ragi,#E91E63,8935,8935.0,2.23
+9,Sorghum,#FF6D00,3432,3432.0,0.86
+10,Sugarcane,#00C853,79706,79706.0,19.88
+11,Sunflower,#EAB308,389,389.0,0.1
+12,Tur,#FB7185,0,0.0,0.0
+13,Wheat,#D97706,1,1.0,0.0
+14,Fallow,#475569,18889,18889.0,4.71
