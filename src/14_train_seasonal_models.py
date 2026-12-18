@@ -388,24 +388,30 @@ def _build_twdtw_channels(X_seq: np.ndarray, mode_key: str, season: str = "khari
 
 
 def _extract_dissimilarity_features(
-    raw_d: np.ndarray,
+    raw_d15: np.ndarray,
+    raw_d45: np.ndarray,
     proto_slices: list[tuple[int, int]],
     sensor_stats: np.ndarray,
 ) -> np.ndarray:
-    """Build [all proto dists, per-class min, 2nd-min, mean, margin, sensor seasonal stats]."""
-    n = raw_d.shape[0]
+    """Build [d15, d45, per-class min/2nd-min/mean/std/ratio, sensor temporal stats]."""
+    n = raw_d15.shape[0]
     n_cls = len(proto_slices)
-    c_min = np.empty((n, n_cls), dtype=np.float32)
-    c_min2 = np.empty((n, n_cls), dtype=np.float32)
-    c_mean = np.empty((n, n_cls), dtype=np.float32)
-    for c, (s, e) in enumerate(proto_slices):
-        block = raw_d[:, s:e]
-        c_min[:, c] = block.min(axis=1)
-        c_min2[:, c] = np.partition(block, 1, axis=1)[:, 1] if block.shape[1] > 1 else c_min[:, c]
-        c_mean[:, c] = block.mean(axis=1)
-    g_min = c_min.min(axis=1, keepdims=True)
-    margin = c_min - g_min
-    return np.hstack([raw_d.astype(np.float32), c_min, c_min2, c_mean, margin, sensor_stats]).astype(np.float32)
+    feats = [raw_d15.astype(np.float32), raw_d45.astype(np.float32)]
+    for rd in (raw_d15, raw_d45):
+        c_min = np.empty((n, n_cls), dtype=np.float32)
+        c_min2 = np.empty((n, n_cls), dtype=np.float32)
+        c_mean = np.empty((n, n_cls), dtype=np.float32)
+        c_std = np.empty((n, n_cls), dtype=np.float32)
+        for c, (s, e) in enumerate(proto_slices):
+            block = rd[:, s:e]
+            c_min[:, c] = block.min(axis=1)
+            c_min2[:, c] = np.partition(block, 1, axis=1)[:, 1] if block.shape[1] > 1 else c_min[:, c]
+            c_mean[:, c] = block.mean(axis=1)
+            c_std[:, c] = block.std(axis=1)
+        ratio = c_min / (c_min2 + 1e-6)
+        feats.extend([c_min, c_min2, c_mean, c_std, ratio])
+    feats.append(sensor_stats)
+    return np.hstack(feats).astype(np.float32)
 
 
 def _fit_prototypes(
@@ -457,7 +463,7 @@ def upgrade_twdtw_season(season: str, steps: list[int], doys: np.ndarray) -> pd.
 
     skf = StratifiedKFold(n_splits=3, shuffle=True, random_state=RANDOM_STATE)
     cv_splits = list(skf.split(np.zeros(len(y_mc_tr)), y_mc_tr))
-    k_per_class = [min(8, max(3, int((y_mc_tr == c).sum()) // 15)) for c in range(n_classes)]
+    k_per_class = [min(12, max(4, int((y_mc_tr == c).sum()) // 10)) for c in range(n_classes)]
 
     rows: list[dict[str, Any]] = []
     for m_key, m_disp in [
@@ -469,100 +475,58 @@ def upgrade_twdtw_season(season: str, steps: list[int], doys: np.ndarray) -> pd.
         X_ch_tr, stats_tr = X_ch_all[tr_mask], stats_all[tr_mask]
         X_ch_te, stats_te = X_ch_all[te_mask], stats_all[te_mask]
 
-        # Full-train standardized channels & prototypes (used ONLY for test inference after CV selection)
         mu_full = X_ch_tr.mean(axis=(0, 1), keepdims=True)
         sd_full = np.where(X_ch_tr.std(axis=(0, 1), keepdims=True) > 1e-8, X_ch_tr.std(axis=(0, 1), keepdims=True), 1.0)
         X_tr_z_full = (X_ch_tr - mu_full) / sd_full
         X_te_z = np.ascontiguousarray((X_ch_te - mu_full) / sd_full)
         protos_full, slices_full = _fit_prototypes(X_tr_z_full, y_mc_tr, n_classes, k_per_class)
 
-        best_beta, best_cv_sc, best_oof_X = 35.0, -1.0, None
-        for beta in [35.0]:
-            wt = _compute_doy_time_weights(doys, alpha=0.10, beta=beta)
-            # Compute strictly out-of-fold dissimilarity features on 80% train
-            oof_feats = None
-            for tr_i, va_i in cv_splits:
-                mu_f = X_ch_tr[tr_i].mean(axis=(0, 1), keepdims=True)
-                sd_f = np.where(X_ch_tr[tr_i].std(axis=(0, 1), keepdims=True) > 1e-8, X_ch_tr[tr_i].std(axis=(0, 1), keepdims=True), 1.0)
-                pr_f, sl_f = _fit_prototypes((X_ch_tr[tr_i] - mu_f) / sd_f, y_mc_tr[tr_i], n_classes, k_per_class)
-                X_va_z = np.ascontiguousarray((X_ch_tr[va_i] - mu_f) / sd_f)
-                rd_va = _twdtw_raw_z_dists(X_va_z, pr_f, wt)
-                fv = _extract_dissimilarity_features(rd_va, sl_f, stats_tr[va_i])
-                if oof_feats is None:
-                    oof_feats = np.empty((len(y_mc_tr), fv.shape[1]), dtype=np.float32)
-                oof_feats[va_i] = fv
+        wt15 = _compute_doy_time_weights(doys, alpha=0.10, beta=15.0)
+        wt45 = _compute_doy_time_weights(doys, alpha=0.10, beta=45.0)
 
-            # Evaluate candidate heads via 3-fold CV on OOF dissimilarity features
-            for C_val in [0.1, 1.0, 5.0]:
-                oof_p = np.zeros((len(y_mc_tr), n_classes), dtype=np.float32)
-                for tr_i, va_i in cv_splits:
-                    sc_x = StandardScaler()
-                    lr = LogisticRegression(C=C_val, max_iter=500, random_state=RANDOM_STATE)
-                    lr.fit(sc_x.fit_transform(oof_feats[tr_i]), y_mc_tr[tr_i])
-                    oof_p[va_i] = lr.predict_proba(sc_x.transform(oof_feats[va_i]))
-                sc = cohen_kappa_score(y_mc_tr, oof_p.argmax(1))
-                if sc > best_cv_sc:
-                    best_cv_sc, best_beta, best_oof_X = sc, beta, oof_feats
+        oof_feats = None
+        for tr_i, va_i in cv_splits:
+            mu_f = X_ch_tr[tr_i].mean(axis=(0, 1), keepdims=True)
+            sd_f = np.where(X_ch_tr[tr_i].std(axis=(0, 1), keepdims=True) > 1e-8, X_ch_tr[tr_i].std(axis=(0, 1), keepdims=True), 1.0)
+            pr_f, sl_f = _fit_prototypes((X_ch_tr[tr_i] - mu_f) / sd_f, y_mc_tr[tr_i], n_classes, k_per_class)
+            X_va_z = np.ascontiguousarray((X_ch_tr[va_i] - mu_f) / sd_f)
+            rd15_va = _twdtw_raw_z_dists(X_va_z, pr_f, wt15)
+            rd45_va = _twdtw_raw_z_dists(X_va_z, pr_f, wt45)
+            fv = _extract_dissimilarity_features(rd15_va, rd45_va, sl_f, stats_tr[va_i])
+            if oof_feats is None:
+                oof_feats = np.empty((len(y_mc_tr), fv.shape[1]), dtype=np.float32)
+            oof_feats[va_i] = fv
 
-            oof_p_h = np.zeros((len(y_mc_tr), n_classes), dtype=np.float32)
-            for tr_i, va_i in cv_splits:
-                hgb = HistGradientBoostingClassifier(max_iter=200, max_depth=6, learning_rate=0.06, random_state=RANDOM_STATE)
-                hgb.fit(oof_feats[tr_i], y_mc_tr[tr_i])
-                oof_p_h[va_i] = hgb.predict_proba(oof_feats[va_i])
-            sc_h = cohen_kappa_score(y_mc_tr, oof_p_h.argmax(1))
-            if sc_h > best_cv_sc:
-                best_cv_sc, best_beta, best_oof_X = sc_h, beta, oof_feats
+        rd15_te = _twdtw_raw_z_dists(X_te_z, protos_full, wt15)
+        rd45_te = _twdtw_raw_z_dists(X_te_z, protos_full, wt45)
+        X_te_feat = _extract_dissimilarity_features(rd15_te, rd45_te, slices_full, stats_te)
 
-        # Select winning classifier head per task (LR vs HGB) on best_oof_X via 3-fold CV
-        wt_best = _compute_doy_time_weights(doys, alpha=0.10, beta=best_beta)
-        rd_te = _twdtw_raw_z_dists(X_te_z, protos_full, wt_best)
-        X_te_feat = _extract_dissimilarity_features(rd_te, slices_full, stats_te)
-
-        # Binary head selection
-        oof_b_lr = np.zeros(len(y_bin_tr), dtype=np.float32)
-        oof_b_hgb = np.zeros(len(y_bin_tr), dtype=np.float32)
+        # Binary: LightGBM + Calibrated LogReg soft-voting, threshold tuned on OOF for max Cohen's Kappa
+        oof_b = np.zeros(len(y_bin_tr), dtype=np.float32)
         for tr_i, va_i in cv_splits:
             sc_x = StandardScaler()
-            lr_b = LogisticRegression(C=1.0, max_iter=500, class_weight="balanced", random_state=RANDOM_STATE)
-            lr_b.fit(sc_x.fit_transform(best_oof_X[tr_i]), y_bin_tr[tr_i])
-            oof_b_lr[va_i] = lr_b.predict_proba(sc_x.transform(best_oof_X[va_i]))[:, 1]
-            hgb_b = HistGradientBoostingClassifier(max_iter=200, max_depth=6, learning_rate=0.06, class_weight="balanced", random_state=RANDOM_STATE)
-            hgb_b.fit(best_oof_X[tr_i], y_bin_tr[tr_i])
-            oof_b_hgb[va_i] = hgb_b.predict_proba(best_oof_X[va_i])[:, 1]
+            lr_b = LogisticRegression(C=1.0, max_iter=500, class_weight="balanced", random_state=RANDOM_STATE).fit(sc_x.fit_transform(oof_feats[tr_i]), y_bin_tr[tr_i])
+            lgb_b = lgb.LGBMClassifier(n_estimators=300, learning_rate=0.05, num_leaves=31, class_weight="balanced", n_jobs=-1, random_state=RANDOM_STATE, verbose=-1).fit(oof_feats[tr_i], y_bin_tr[tr_i])
+            oof_b[va_i] = 0.65 * lgb_b.predict_proba(oof_feats[va_i])[:, 1] + 0.35 * lr_b.predict_proba(sc_x.transform(oof_feats[va_i]))[:, 1]
 
-        if average_precision_score(y_bin_tr, oof_b_hgb) >= average_precision_score(y_bin_tr, oof_b_lr):
-            thr = _find_opt_thresh(y_bin_tr, oof_b_hgb)
-            clf_b = HistGradientBoostingClassifier(max_iter=200, max_depth=6, learning_rate=0.06, class_weight="balanced", random_state=RANDOM_STATE).fit(best_oof_X, y_bin_tr)
-            pb_te = clf_b.predict_proba(X_te_feat)[:, 1]
-            b_head_name = "HistGB"
-        else:
-            thr = _find_opt_thresh(y_bin_tr, oof_b_lr)
-            sc_xb = StandardScaler().fit(best_oof_X)
-            clf_b = (sc_xb, LogisticRegression(C=1.0, max_iter=500, class_weight="balanced", random_state=RANDOM_STATE).fit(sc_xb.transform(best_oof_X), y_bin_tr))
-            pb_te = clf_b[1].predict_proba(sc_xb.transform(X_te_feat))[:, 1]
-            b_head_name = "LogReg"
+        best_k_b, thr = -1.0, 0.5
+        for cand_t in np.linspace(0.25, 0.75, 51):
+            k_val = cohen_kappa_score(y_bin_tr, (oof_b >= cand_t).astype(int))
+            if k_val > best_k_b:
+                best_k_b, thr = k_val, float(cand_t)
 
-        # Multiclass head selection
-        oof_m_lr = np.zeros((len(y_mc_tr), n_classes), dtype=np.float32)
-        oof_m_hgb = np.zeros((len(y_mc_tr), n_classes), dtype=np.float32)
-        for tr_i, va_i in cv_splits:
-            sc_x = StandardScaler()
-            lr_m = LogisticRegression(C=1.0, max_iter=500, random_state=RANDOM_STATE)
-            lr_m.fit(sc_x.fit_transform(best_oof_X[tr_i]), y_mc_tr[tr_i])
-            oof_m_lr[va_i] = lr_m.predict_proba(sc_x.transform(best_oof_X[va_i]))
-            hgb_m = HistGradientBoostingClassifier(max_iter=200, max_depth=6, learning_rate=0.06, random_state=RANDOM_STATE)
-            hgb_m.fit(best_oof_X[tr_i], y_mc_tr[tr_i])
-            oof_m_hgb[va_i] = hgb_m.predict_proba(best_oof_X[va_i])
+        sc_xb = StandardScaler().fit(oof_feats)
+        lr_bf = LogisticRegression(C=1.0, max_iter=500, class_weight="balanced", random_state=RANDOM_STATE).fit(sc_xb.transform(oof_feats), y_bin_tr)
+        lgb_bf = lgb.LGBMClassifier(n_estimators=300, learning_rate=0.05, num_leaves=31, class_weight="balanced", n_jobs=-1, random_state=RANDOM_STATE, verbose=-1).fit(oof_feats, y_bin_tr)
+        pb_te = 0.65 * lgb_bf.predict_proba(X_te_feat)[:, 1] + 0.35 * lr_bf.predict_proba(sc_xb.transform(X_te_feat))[:, 1]
 
-        if cohen_kappa_score(y_mc_tr, oof_m_hgb.argmax(1)) >= cohen_kappa_score(y_mc_tr, oof_m_lr.argmax(1)):
-            clf_m = HistGradientBoostingClassifier(max_iter=200, max_depth=6, learning_rate=0.06, random_state=RANDOM_STATE).fit(best_oof_X, y_mc_tr)
-            pm_te = clf_m.predict_proba(X_te_feat)
-            m_head_name = "HistGB"
-        else:
-            sc_xm = StandardScaler().fit(best_oof_X)
-            clf_m = (sc_xm, LogisticRegression(C=1.0, max_iter=500, random_state=RANDOM_STATE).fit(sc_xm.transform(best_oof_X), y_mc_tr))
-            pm_te = clf_m[1].predict_proba(sc_xm.transform(X_te_feat))
-            m_head_name = "LogReg"
+        # Multiclass: LightGBM + LogReg soft-voting
+        sc_xm = StandardScaler().fit(oof_feats)
+        lr_mf = LogisticRegression(C=1.0, max_iter=500, random_state=RANDOM_STATE).fit(sc_xm.transform(oof_feats), y_mc_tr)
+        lgb_mf = lgb.LGBMClassifier(n_estimators=300, learning_rate=0.05, num_leaves=31, class_weight="balanced", n_jobs=-1, random_state=RANDOM_STATE, verbose=-1).fit(oof_feats, y_mc_tr)
+        pm_te = 0.65 * lgb_mf.predict_proba(X_te_feat) + 0.35 * lr_mf.predict_proba(sc_xm.transform(X_te_feat))
+        b_head_name, m_head_name, best_beta = "LGBM+LR", "LGBM+LR", 45.0
+        clf_b, clf_m = (lgb_bf, lr_bf, sc_xb), (lgb_mf, lr_mf, sc_xm)
 
         ev = _eval_rows(m_disp, season, y_bin_te, pb_te, (pb_te >= thr).astype(int), y_mc_te, pm_te, np.argmax(pm_te, axis=1), sc_idx)
         for r, pred_arr in zip(ev, [(pb_te >= thr).astype(int), np.argmax(pm_te, axis=1)]):
