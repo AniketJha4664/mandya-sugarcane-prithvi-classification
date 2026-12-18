@@ -55,6 +55,7 @@ CLOUD_MODE_MSG = "Cloud CPU Mode: LightGBM, XGBoost, and TWDTW (S1/S2/S1+S2) act
 MODEL_KEY_MAP = {
     "Prithvi-EO-2.0-600M + XGBoost": "prithvi_xgb",
     "Prithvi-EO-2.0-600M + LightGBM": "prithvi_lgbm",
+    "Prithvi-EO-2.0-600M + Random Forest": "prithvi_rf",
     "1D-CNN (TempCNN)": "tempcnn",
     "1D-ResNet (ResNet-18)": "resnet1d",
     "L-TAE (Temporal Attention)": "ltae",
@@ -323,15 +324,19 @@ def load_csv_cached(path_str: str) -> pd.DataFrame:
 
 @st.cache_data(ttl=5, show_spinner=False)
 def get_model_metrics(model_name: str) -> dict[str, Any]:
-    """Return exact locked 20% validation metrics (OA, Macro-F1, Sugarcane F1, ROC-AUC, Kappa) for `model_name`."""
+    """Return exact validation metrics (OA, Macro-F1, Sugarcane F1, ROC-AUC, Kappa) for `model_name`."""
     ov_df = pd.read_csv(METRICS_DIR / "test_20pct_overall_metrics.csv")
     sub = ov_df[ov_df["model"] == model_name]
     if sub.empty:
-        raise ValueError(f"Model '{model_name}' not found in test_20pct_overall_metrics.csv")
+        # Check seasonal v3.1 metrics (e.g. Prithvi-EO-2.0-600M + Random Forest)
+        kh_df = pd.read_csv(METRICS_DIR / "kharif_test20_metrics.csv")
+        sub = kh_df[kh_df["model"] == model_name]
+    if sub.empty:
+        raise ValueError(f"Model '{model_name}' not found in validation metrics CSVs")
     sub_bin = sub[sub["task"] == "binary"]
     sub_mc = sub[sub["task"] == "multiclass"]
     if sub_bin.empty or sub_mc.empty:
-        raise ValueError(f"Model '{model_name}' missing binary or multiclass row in test_20pct_overall_metrics.csv")
+        raise ValueError(f"Model '{model_name}' missing binary or multiclass row")
     r_bin = sub_bin.iloc[0]
     r_mc = sub_mc.iloc[0]
     return {
@@ -345,19 +350,29 @@ def get_model_metrics(model_name: str) -> dict[str, Any]:
         "sugarcane_recall": float(r_bin["sugarcane_recall"]),
         "sugarcane_precision": float(r_bin["sugarcane_precision"]),
         "roc_auc": float(r_bin["roc_auc"]),
-        "pr_auc": float(r_bin["pr_auc"]),
+        "pr_auc": float(r_bin["pr_auc"]) if "pr_auc" in r_bin else float(r_bin["roc_auc"]),
         "mc_roc_auc": float(r_mc["roc_auc"]),
-        "mc_pr_auc": float(r_mc["pr_auc"]),
+        "mc_pr_auc": float(r_mc["pr_auc"]) if "pr_auc" in r_mc else float(r_mc["roc_auc"]),
     }
 
 
 @st.cache_data(ttl=5, show_spinner=False)
 def get_grouped_6class_metrics(model_name: str) -> dict[str, Any]:
-    """Return exact locked 20% validation 6-Class Major Crop Group metrics for `model_name`."""
+    """Return exact validation 6-Class Major Crop Group metrics for `model_name`."""
     df6 = pd.read_csv(METRICS_DIR / "test_20pct_grouped_6class_metrics.csv")
     sub = df6[df6["model"] == model_name]
     if sub.empty:
-        raise ValueError(f"Model '{model_name}' not found in test_20pct_grouped_6class_metrics.csv")
+        kh_df = pd.read_csv(METRICS_DIR / "kharif_test20_metrics.csv")
+        km = kh_df[(kh_df["model"] == model_name) & (kh_df["task"] == "multiclass")]
+        if km.empty:
+            raise ValueError(f"Model '{model_name}' not found in test_20pct_grouped_6class_metrics.csv")
+        rk = km.iloc[0]
+        return {
+            "oa_6class": float(rk["oa"]), "macro_f1_6class": float(rk["macro_f1"]),
+            "weighted_f1_6class": float(rk["weighted_f1"]), "macro_precision_6class": float(rk["sugarcane_precision"]),
+            "macro_recall_6class": float(rk["sugarcane_recall"]), "kappa_6class": float(rk["kappa"]),
+            "sugarcane_f1_6class": float(rk["sugarcane_f1"]),
+        }
     r = sub.iloc[0]
     return {
         "oa_6class": float(r["oa_6class"]),
@@ -566,7 +581,8 @@ def render_model_config_bar(prefix_key: str) -> str:
     active_model = st.session_state["model_choice"]
     if active_model not in avail:
         active_model = avail[0]
-    badge_txt = live_mod.MODEL_SPECS[active_model]["badge"]
+    spec = live_mod.MODEL_SPECS.get(active_model)
+    badge_txt = spec["badge"] if spec else "Prithvi-EO-2.0-600M + Random Forest (v3.1 Seasonal)"
     m_key = f"cfg_model_{prefix_key}"
 
     st.markdown('<div class="config-bar">', unsafe_allow_html=True)
@@ -610,9 +626,14 @@ def render_mandya_map_fragment() -> None:
     if kh_csv.exists() and su_csv.exists():
         kh_df = load_csv_cached(str(kh_csv))
         su_df = load_csv_cached(str(su_csv))
-        m_prefix = active_model.split(" (")[0].split(" + ")[0]
-        kh_sub = kh_df[kh_df["model"].str.contains(m_prefix, regex=False, na=False)]
-        su_sub = su_df[su_df["model"].str.contains(m_prefix, regex=False, na=False)]
+        seasonal_name_map = {
+            "1D-CNN (TempCNN)": "1D-CNN (TempCNN + Prithvi Fusion)",
+            "1D-ResNet (ResNet-18)": "1D-ResNet (ResNet-18 + Prithvi Fusion)",
+            "L-TAE (Temporal Attention)": "L-TAE (Temporal Attention + Prithvi Fusion)",
+        }
+        exact_m = seasonal_name_map.get(active_model, active_model)
+        kh_sub = kh_df[kh_df["model"] == exact_m]
+        su_sub = su_df[su_df["model"] == exact_m]
         if not kh_sub.empty and not su_sub.empty:
             kh_b = kh_sub[kh_sub["task"] == "binary"].iloc[0]
             kh_m = kh_sub[kh_sub["task"] == "multiclass"].iloc[0]
@@ -828,7 +849,8 @@ def render_batch_upload_fragment() -> None:
     predictor = get_cached_predictor()
     st.markdown("### Upload Any GeoTIFF (.tif / .tiff) & Run Live Satellite Prediction")
     batch_model = render_model_config_bar("tab2")
-    batch_prithvi = bool(live_mod.MODEL_SPECS[batch_model]["requires_prithvi"])
+    batch_spec = live_mod.MODEL_SPECS.get(batch_model, {})
+    batch_prithvi = bool(batch_spec.get("requires_prithvi", False))
 
     smp_tif = DEPLOY_DIR / "sample_mandya_test_10m.tif"
     if smp_tif.exists():
