@@ -2,9 +2,9 @@
   {
     "section": "kharif_crops",
     "category": "Arecanut",
-    "pixels": 195282,
-    "area_ha": 1952.82,
-    "pct_area": 0.67
+    "pixels": 166816,
+    "area_ha": 1668.16,
+    "pct_area": 0.57
   },
   {
     "section": "kharif_crops",
@@ -23,9 +23,9 @@
   {
     "section": "kharif_crops",
     "category": "Coconut",
-    "pixels": 3202650,
-    "area_ha": 32026.5,
-    "pct_area": 10.97
+    "pixels": 3019684,
+    "area_ha": 30196.84,
+    "pct_area": 10.35
   },
   {
     "section": "kharif_crops",
@@ -37,9 +37,9 @@
   {
     "section": "kharif_crops",
     "category": "Fallow",
-    "pixels": 359450,
-    "area_ha": 3594.5,
-    "pct_area": 1.23
+    "pixels": 1935574,
+    "area_ha": 19355.74,
+    "pct_area": 6.63
   },
   {
     "section": "kharif_crops",
@@ -93,9 +93,9 @@
   {
     "section": "kharif_crops",
     "category": "Sugarcane",
-    "pixels": 8780306,
-    "area_ha": 87803.06,
-    "pct_area": 30.08
+    "pixels": 7415614,
+    "area_ha": 74156.14,
+    "pct_area": 25.41
   },
   {
     "section": "kharif_crops",
@@ -135,79 +135,79 @@
   {
     "section": "summer_crops",
     "category": "Coconut",
-    "pixels": 2240118,
-    "area_ha": 22401.18,
-    "pct_area": 7.68
+    "pixels": 2261084,
+    "area_ha": 22610.84,
+    "pct_area": 7.75
   },
   {
     "section": "summer_crops",
     "category": "Cotton",
-    "pixels": 11534,
-    "area_ha": 115.34,
+    "pixels": 11673,
+    "area_ha": 116.73,
     "pct_area": 0.04
   },
   {
     "section": "summer_crops",
     "category": "Cowpea",
-    "pixels": 1499955,
-    "area_ha": 14999.55,
-    "pct_area": 5.14
+    "pixels": 1641448,
+    "area_ha": 16414.48,
+    "pct_area": 5.62
   },
   {
     "section": "summer_crops",
     "category": "Ginger",
-    "pixels": 8324,
-    "area_ha": 83.24,
+    "pixels": 10187,
+    "area_ha": 101.87,
     "pct_area": 0.03
   },
   {
     "section": "summer_crops",
     "category": "Groundnut",
-    "pixels": 119152,
-    "area_ha": 1191.52,
+    "pixels": 120150,
+    "area_ha": 1201.5,
     "pct_area": 0.41
   },
   {
     "section": "summer_crops",
     "category": "Maize",
-    "pixels": 7545798,
-    "area_ha": 75457.98,
-    "pct_area": 25.85
+    "pixels": 8020491,
+    "area_ha": 80204.91,
+    "pct_area": 27.48
   },
   {
     "section": "summer_crops",
     "category": "Paddy",
-    "pixels": 2299967,
-    "area_ha": 22999.67,
-    "pct_area": 7.88
+    "pixels": 0,
+    "area_ha": 0.0,
+    "pct_area": 0.0
   },
   {
     "section": "summer_crops",
     "category": "Ragi",
-    "pixels": 787456,
-    "area_ha": 7874.56,
-    "pct_area": 2.7
+    "pixels": 903233,
+    "area_ha": 9032.33,
+    "pct_area": 3.09
   },
   {
     "section": "summer_crops",
     "category": "Sorghum",
-    "pixels": 71234,
-    "area_ha": 712.34,
-    "pct_area": 0.24
+    "pixels": 75896,
+    "area_ha": 758.96,
+    "pct_area": 0.26
   },
   {
     "section": "summer_crops",
     "category": "Sugarcane",
-    "pixels": 7234060,
-    "area_ha": 72340.6,
-    "pct_area": 24.79
+    "pixels": 8685483,
+    "area_ha": 86854.83,
+    "pct_area": 29.76
   },
   {
     "section": "summer_crops",
     "category": "Sunflower",
-    "pixels": 131518,
-    "area_ha": 1315.18,
-    "pct_area": 0.45
+    "pixels": 158958,
+    "area_ha": 1589.58,
+    "pct_area": 0.54
   },
   {
     "section": "summer_crops",
@@ -226,29 +226,29 @@
   {
     "section": "summer_crops",
     "category": "Fallow",
-    "pixels": 7158636,
-    "area_ha": 71586.36,
-    "pct_area": 24.53
+    "pixels": 7219149,
+    "area_ha": 72191.49,
+    "pct_area": 24.73
   },
   {
     "section": "combined_3cat",
     "category": "Dual-Season Rotation (Different Crops)",
-    "pixels": 15523116,
-    "area_ha": 155231.16,
-    "pct_area": 53.18
+    "pixels": 14745095,
+    "area_ha": 147450.95,
+    "pct_area": 50.52
   },
   {
     "section": "combined_3cat",
     "category": "Single-Season / Perennial Only",
-    "pixels": 13356748,
-    "area_ha": 133567.48,
-    "pct_area": 45.76
+    "pixels": 12848232,
+    "area_ha": 128482.32,
+    "pct_area": 44.02
   },
   {
     "section": "combined_3cat",
     "category": "Fallow Land (Both Seasons)",
-    "pixels": 307188,
-    "area_ha": 3071.88,
-    "pct_area": 1.05
+    "pixels": 1593725,
+    "area_ha": 15937.25,
+    "pct_area": 5.46
   }
 ]

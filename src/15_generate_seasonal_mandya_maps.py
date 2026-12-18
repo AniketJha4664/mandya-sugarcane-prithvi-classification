@@ -173,10 +173,20 @@ def main() -> None:
     X_kh = np.nan_to_num(stack_100[0:10, ys, xs].T, nan=0.0).astype(np.float32)
     X_su = np.nan_to_num(stack_100[10:20, ys, xs].T, nan=0.0).astype(np.float32)
     p_kh = clf_kh.predict(X_kh).astype(np.uint8)
-    p_su = clf_su.predict(X_su).astype(np.uint8)
+    su_probs = clf_su.predict_proba(X_su)
+    if "Paddy" in su_classes:
+        su_probs[:, su_classes.index("Paddy")] = -1.0
+    p_su = np.argmax(su_probs, axis=1).astype(np.uint8)
 
-    p_kh[(np.maximum(X_kh[:, 2], X_kh[:, 7]) < 0.35) | ((np.abs(X_kh[:, 2] - X_kh[:, 7]) < 0.12) & (np.maximum(X_kh[:, 3], X_kh[:, 8]) < 0.25))] = kh_fallow_id
-    p_su[(np.maximum(X_su[:, 2], X_su[:, 7]) < 0.35) | ((np.abs(X_su[:, 2] - X_su[:, 7]) < 0.12) & (np.maximum(X_su[:, 3], X_su[:, 8]) < 0.25))] = su_fallow_id
+    kh_ndvi_max = np.maximum(X_kh[:, 2], X_kh[:, 7])
+    su_ndvi_max = np.maximum(X_su[:, 2], X_su[:, 7])
+    p_kh[(kh_ndvi_max < 0.35) | ((np.abs(X_kh[:, 2] - X_kh[:, 7]) < 0.12) & (np.maximum(X_kh[:, 3], X_kh[:, 8]) < 0.25))] = kh_fallow_id
+    p_su[(su_ndvi_max < 0.35) | ((np.abs(X_su[:, 2] - X_su[:, 7]) < 0.12) & (np.maximum(X_su[:, 3], X_su[:, 8]) < 0.25))] = su_fallow_id
+
+    # Perennial crops (Coconut, Arecanut, Sugarcane) require max NDVI >= 0.40 in BOTH seasons
+    both_veg_ok = (kh_ndvi_max >= 0.40) & (su_ndvi_max >= 0.40)
+    p_kh[np.isin(p_kh, list(kh_per_ids)) & (~both_veg_ok)] = kh_fallow_id
+    p_su[np.isin(p_su, list(su_per_ids)) & (~both_veg_ok)] = su_fallow_id
 
     kh_act, su_act = p_kh != kh_fallow_id, p_su != su_fallow_id
     both_f = (~kh_act) & (~su_act)
@@ -249,18 +259,24 @@ def main() -> None:
     pd.DataFrame(stats_rows).to_csv(METRICS_DIR / "mandya_seasonal_area_stats.csv", index=False)
     (PROJECT_ROOT / "outputs" / "v3_mandya_area_stats.json").write_text(json.dumps(stats_rows, indent=2), encoding="utf-8")
 
-    # WebGL points
+    # WebGL points with exact requested columns: lat, lon, field_type, kharif_crop, summer_crop, crop_type, taluk
     step_p = max(1, len(ys) // 6000)
     ys_p, xs_p = ys[::step_p], xs[::step_p]
     ux, uy = rasterio.transform.xy(transform100, ys_p, xs_p)
     lons, lats = Transformer.from_crs("EPSG:32643", "EPSG:4326", always_xy=True).transform(ux, uy)
-    cb_map_l = {1: comb_classes[0], 2: comb_classes[1], 3: comb_classes[2]}
-    pd.DataFrame({
+    cb_map_l = {1: "Double Field (Both-Season Irrigated)", 2: "Single Field", 3: "Fallow Land"}
+    kh_l = [kh_classes[int(v)] for v in p_kh[::step_p]]
+    su_l = [su_classes[int(v)] for v in p_su[::step_p]]
+    ct_l = [f"Kharif: {k} | Summer: {s}" for k, s in zip(kh_l, su_l)]
+    pts_df = pd.DataFrame({
         "lat": np.round(lats, 6), "lon": np.round(lons, 6),
-        "kharif_crop": [kh_classes[int(v)] for v in p_kh[::step_p]],
-        "summer_crop": [su_classes[int(v)] for v in p_su[::step_p]],
-        "combined_3cat": [cb_map_l[int(v)] for v in p_cb[::step_p]],
-    }).to_parquet(MAPS_DIR / "mandya_v3_points.parquet", index=False)
+        "field_type": [cb_map_l[int(v)] for v in p_cb[::step_p]],
+        "kharif_crop": kh_l,
+        "summer_crop": su_l,
+        "crop_type": ct_l,
+        "taluk": "Mandya",
+    })
+    pts_df.to_parquet(MAPS_DIR / "mandya_v3_points.parquet", index=False)
 
     print(f"\nCompleted ALL 3 10m GeoTIFFs in {time.perf_counter() - t0:.1f}s!")
     print(df_cb_l[["crop_label", "area_ha", "pct_area"]].to_string(index=False))

@@ -1,10 +1,10 @@
 section,category,pixels,area_ha,pct_area
-kharif_crops,Arecanut,195282,1952.82,0.67
+kharif_crops,Arecanut,166816,1668.16,0.57
 kharif_crops,Bajra,191315,1913.15,0.66
 kharif_crops,Chilli,53134,531.34,0.18
-kharif_crops,Coconut,3202650,32026.5,10.97
+kharif_crops,Coconut,3019684,30196.84,10.35
 kharif_crops,Cotton,1060693,10606.93,3.63
-kharif_crops,Fallow,359450,3594.5,1.23
+kharif_crops,Fallow,1935574,19355.74,6.63
 kharif_crops,Ginger,749119,7491.19,2.57
 kharif_crops,Greengram,110463,1104.63,0.38
 kharif_crops,Groundnut,0,0.0,0.0
@@ -12,26 +12,26 @@ kharif_crops,Maize,6543761,65437.61,22.42
 kharif_crops,Paddy,1945957,19459.57,6.67
 kharif_crops,Ragi,4547455,45474.55,15.58
 kharif_crops,Soyabean,553246,5532.46,1.9
-kharif_crops,Sugarcane,8780306,87803.06,30.08
+kharif_crops,Sugarcane,7415614,74156.14,25.41
 kharif_crops,Tobacco,855599,8555.99,2.93
 kharif_crops,Tur,5512,55.12,0.02
 kharif_crops,Urad,33110,331.1,0.11
 summer_crops,Arecanut,71878,718.78,0.25
 summer_crops,Bengalgram,1638,16.38,0.01
-summer_crops,Coconut,2240118,22401.18,7.68
-summer_crops,Cotton,11534,115.34,0.04
-summer_crops,Cowpea,1499955,14999.55,5.14
-summer_crops,Ginger,8324,83.24,0.03
-summer_crops,Groundnut,119152,1191.52,0.41
-summer_crops,Maize,7545798,75457.98,25.85
-summer_crops,Paddy,2299967,22999.67,7.88
-summer_crops,Ragi,787456,7874.56,2.7
-summer_crops,Sorghum,71234,712.34,0.24
-summer_crops,Sugarcane,7234060,72340.6,24.79
-summer_crops,Sunflower,131518,1315.18,0.45
+summer_crops,Coconut,2261084,22610.84,7.75
+summer_crops,Cotton,11673,116.73,0.04
+summer_crops,Cowpea,1641448,16414.48,5.62
+summer_crops,Ginger,10187,101.87,0.03
+summer_crops,Groundnut,120150,1201.5,0.41
+summer_crops,Maize,8020491,80204.91,27.48
+summer_crops,Paddy,0,0.0,0.0
+summer_crops,Ragi,903233,9032.33,3.09
+summer_crops,Sorghum,75896,758.96,0.26
+summer_crops,Sugarcane,8685483,86854.83,29.76
+summer_crops,Sunflower,158958,1589.58,0.54
 summer_crops,Tur,4475,44.75,0.02
 summer_crops,Wheat,1309,13.09,0.0
-summer_crops,Fallow,7158636,71586.36,24.53
-combined_3cat,Dual-Season Rotation (Different Crops),15523116,155231.16,53.18
-combined_3cat,Single-Season / Perennial Only,13356748,133567.48,45.76
-combined_3cat,Fallow Land (Both Seasons),307188,3071.88,1.05
+summer_crops,Fallow,7219149,72191.49,24.73
+combined_3cat,Dual-Season Rotation (Different Crops),14745095,147450.95,50.52
+combined_3cat,Single-Season / Perennial Only,12848232,128482.32,44.02
+combined_3cat,Fallow Land (Both Seasons),1593725,15937.25,5.46

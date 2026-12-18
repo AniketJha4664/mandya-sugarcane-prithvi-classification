@@ -323,7 +323,7 @@ def load_csv_cached(path_str: str) -> pd.DataFrame:
 
 @st.cache_data(ttl=5, show_spinner=False)
 def get_model_metrics(model_name: str) -> dict[str, Any]:
-    """Return exact locked 20% holdout metrics (OA, Macro-F1, Sugarcane F1, ROC-AUC, Kappa) for `model_name`."""
+    """Return exact locked 20% validation metrics (OA, Macro-F1, Sugarcane F1, ROC-AUC, Kappa) for `model_name`."""
     ov_df = pd.read_csv(METRICS_DIR / "test_20pct_overall_metrics.csv")
     sub = ov_df[ov_df["model"] == model_name]
     if sub.empty:
@@ -353,7 +353,7 @@ def get_model_metrics(model_name: str) -> dict[str, Any]:
 
 @st.cache_data(ttl=5, show_spinner=False)
 def get_grouped_6class_metrics(model_name: str) -> dict[str, Any]:
-    """Return exact locked 20% holdout 6-Class Major Crop Group metrics for `model_name`."""
+    """Return exact locked 20% validation 6-Class Major Crop Group metrics for `model_name`."""
     df6 = pd.read_csv(METRICS_DIR / "test_20pct_grouped_6class_metrics.csv")
     sub = df6[df6["model"] == model_name]
     if sub.empty:
@@ -388,7 +388,7 @@ def load_mandya_points_df(model_name: str = "Prithvi-EO-2.0-600M + XGBoost") -> 
         df["sugarcane_prob"] = df[f"prob_sc_{mkey}"]
         df["is_sugarcane_pred"] = df[f"is_sc_{mkey}"]
     df["binary_label"] = np.where(df["is_sugarcane_pred"] == 1, "Sugarcane", "Other Cropland")
-    df["split_badge"] = np.where(df["split"] == "test_20pct", "Holdout 20% GT", "Train 80%")
+    df["split_badge"] = np.where(df["split"] == "test_20pct", "Validation 20% GT", "Train 80%")
     df["sugarcane_pct"] = (df["sugarcane_prob"] * 100.0).round(1)
     return df
 
@@ -603,73 +603,7 @@ def render_mandya_map_fragment() -> None:
         st.warning("Mandya points parquet missing. Run `python src/10_train_live_production.py`.")
         return
 
-    f_c1, f_c2, f_c3 = st.columns([1.8, 1.1, 1.1])
-    with f_c1:
-        filter_pill = st.radio(
-            "Filter Mandya Points",
-            options=["All Points", "Sugarcane Only", "Non-Sugarcane Only", "Holdout 20% GT Only"],
-            index=0, horizontal=True, key="mandya_filter_pill",
-        )
-    with f_c2:
-        crop_opts = ["All Crops"] + sorted(pts_df["predicted_crop"].unique().tolist())
-        specific_crop = st.selectbox("Filter by Specific Crop", options=crop_opts, index=0, key="mandya_crop_filter")
-    with f_c3:
-        show_raster = st.toggle("Overlay 100m Classification Raster", value=True, key="mandya_show_raster")
-
-    sub_df = pts_df
-    if filter_pill == "Sugarcane Only":
-        sub_df = sub_df[sub_df["is_sugarcane_pred"] == 1]
-    elif filter_pill == "Non-Sugarcane Only":
-        sub_df = sub_df[sub_df["is_sugarcane_pred"] == 0]
-    elif filter_pill == "Holdout 20% GT Only":
-        sub_df = sub_df[sub_df["split"] == "test_20pct"]
-    if specific_crop != "All Crops":
-        sub_df = sub_df[sub_df["predicted_crop"] == specific_crop]
-
-    bin_tif = MAPS_DIR / "mandya_sugarcane_binary_100m.tif"
-    if not bin_tif.exists():
-        bin_tif = DEPLOY_DIR / "mandya_sugarcane_binary_100m.tif"
-    mc_tif = MAPS_DIR / "mandya_multicrop_100m.tif"
-    if not mc_tif.exists():
-        mc_tif = DEPLOY_DIR / "mandya_multicrop_100m.tif"
-    bin_raster = raster_to_webgl_data_uri(str(bin_tif), True, classes) if (show_raster and bin_tif.exists()) else None
-    mc_raster = raster_to_webgl_data_uri(str(mc_tif), False, classes) if (show_raster and mc_tif.exists()) else None
-
-    m_left, m_right = st.columns(2, gap="medium")
-    with m_left:
-        st.markdown('<div class="panel-card" style="padding:10px;">', unsafe_allow_html=True)
-        st.plotly_chart(
-            make_webgl_mandya_scatter_map(sub_df, True, boundary_gj, bin_raster, f"Binary Sugarcane — {active_model} ({len(sub_df):,} pts)"),
-            width="stretch",
-        )
-        st.markdown("</div>", unsafe_allow_html=True)
-    with m_right:
-        st.markdown('<div class="panel-card" style="padding:10px;">', unsafe_allow_html=True)
-        st.plotly_chart(
-            make_webgl_mandya_scatter_map(sub_df, False, boundary_gj, mc_raster, f"All-Crop 24-Class — {active_model} ({len(sub_df):,} pts)"),
-            width="stretch",
-        )
-        st.markdown("</div>", unsafe_allow_html=True)
-
-    tot_m = len(pts_df)
-    sc_cnt = int((pts_df["is_sugarcane_pred"] == 1).sum())
-    non_sc_cnt = tot_m - sc_cnt
-    m_te = pts_df["split"] == "test_20pct"
-    m_hold_bin_oa = float((pts_df.loc[m_te, "is_sugarcane_true"] == pts_df.loc[m_te, "is_sugarcane_pred"]).mean() * 100.0) if m_te.any() else 0.0
-    m_hold_oa = accuracy_score(pts_df.loc[m_te, "true_crop"], pts_df.loc[m_te, "predicted_crop"]) if m_te.any() else 0.0
-    m_hold_sc_f1 = f1_score(pts_df.loc[m_te, "is_sugarcane_true"], pts_df.loc[m_te, "is_sugarcane_pred"], zero_division=0) if m_te.any() else 0.0
-
-    mk1, mk2, mk3, mk4 = st.columns(4)
-    for col_w, top_cls, lbl, val, sub in [
-        (mk1, "top-sky", f"Total Mandya Points ({active_model})", f"{tot_m:,}", f"Filtered on Map: {len(sub_df):,} pts"),
-        (mk2, "top-emerald", "Predicted Sugarcane", f"{sc_cnt:,}", f"{100.0 * sc_cnt / max(1, tot_m):.1f}% ({active_model})"),
-        (mk3, "top-indigo", "Non-Sugarcane / Other Crops", f"{non_sc_cnt:,}", f"{100.0 * non_sc_cnt / max(1, tot_m):.1f}% ({active_model})"),
-        (mk4, "top-gold", f"Mandya 20% Holdout Binary OA (n={int(m_te.sum())})", f"{m_hold_bin_oa:.1f}%", f"24-Class OA: {m_hold_oa * 100:.1f}% | Sugarcane F1: {m_hold_sc_f1:.3f} | {active_model}"),
-    ]:
-        with col_w:
-            st.markdown(f"<div class='kpi-card {top_cls}' style='min-height:105px;'><div class='kpi-label'>{lbl}</div><div class='kpi-value'>{val}</div><div class='kpi-sub'>{sub}</div></div>", unsafe_allow_html=True)
-
-    st.markdown("#### Dual-Season Model Performance & 3 Mandya 100m Seasonal GeoTIFF Maps")
+    st.markdown("#### Dual-Season Model Performance & 3 Mandya 10m Field Maps")
     kh_csv = METRICS_DIR / "kharif_test20_metrics.csv"
     su_csv = METRICS_DIR / "summer_test20_metrics.csv"
     sa_csv = METRICS_DIR / "season_attribution_metrics.csv"
@@ -695,70 +629,41 @@ def render_mandya_map_fragment() -> None:
         "Summer Season Map (Jan–May)",
         "Combined 3-Category Map (Dual-Crop | Single-Season | Fallow)",
     ])
-    for s_tab, s_title, tif_name, leg_name, pts_name in [
-        (s_tab1, "Mandya Kharif 2025 (Jul–Dec) 10m Map", "mandya_kharif_2025_10m.tif", "mandya_kharif_legend.csv", "mandya_kharif_points.parquet"),
-        (s_tab2, "Mandya Summer 2026 (Jan–May) 10m Map", "mandya_summer_2026_10m.tif", "mandya_summer_legend.csv", "mandya_summer_points.parquet"),
-        (s_tab3, "Mandya Combined 3-Category Cropping Pattern 10m Map", "mandya_combined_3cat_10m.tif", "mandya_combined_legend.csv", None),
+    v3_pts_p = MAPS_DIR / "mandya_v3_points.parquet"
+    v3_pts = pd.read_parquet(v3_pts_p) if v3_pts_p.exists() else pd.DataFrame()
+    field_colors = {
+        "Double Field (Both-Season Irrigated)": "#00C853",
+        "Single Field": "#FFB300",
+        "Fallow Land": "#94A3B8",
+    }
+    for s_tab, s_title, tif_name, leg_name, color_col in [
+        (s_tab1, "Mandya Kharif 2025 (Jul–Dec) 10m Classified Fields", "mandya_kharif_2025_10m.tif", "mandya_kharif_legend.csv", "kharif_crop"),
+        (s_tab2, "Mandya Summer 2026 (Jan–May) 10m Classified Fields", "mandya_summer_2026_10m.tif", "mandya_summer_legend.csv", "summer_crop"),
+        (s_tab3, "Mandya Combined Field Map (Double Field | Single Field | Fallow Land)", "mandya_combined_3cat_10m.tif", "mandya_combined_legend.csv", "field_type"),
     ]:
         with s_tab:
             tif_p = MAPS_DIR / tif_name if (MAPS_DIR / tif_name).exists() else DEPLOY_DIR / tif_name
             leg_p = MAPS_DIR / leg_name
-            if tif_p.exists() and leg_p.exists():
-                leg_df = load_csv_cached(str(leg_p))
-                s_classes = leg_df["crop_label"].tolist()
-                r_uri, r_coords = raster_to_webgl_data_uri(str(tif_p), False, s_classes)
-                if pts_name and (DEPLOY_DIR / pts_name).exists():
-                    sp_df = pd.read_parquet(DEPLOY_DIR / pts_name)
-                    fig_s = px.scatter_map(
-                        sp_df, lat="lat", lon="lon", color="true_crop",
-                        color_discrete_map=CROP_BADGE_COLORS,
-                        hover_data={"true_crop": True, "split": True, "area_ha": True},
-                        zoom=9.3, center={"lat": 12.56, "lon": 76.88}, height=470, title=s_title,
-                    )
-                else:
-                    fig_s = go.Figure(go.Scattermap(lat=[12.56], lon=[76.88], mode="markers", marker=dict(size=1, opacity=0)))
-                    fig_s.update_layout(title=s_title, height=470, map=dict(center=dict(lat=12.56, lon=76.88), zoom=9.3))
-                layers_s = [{"sourcetype": "image", "source": r_uri, "coordinates": r_coords, "below": "traces"}]
+            if not v3_pts.empty:
+                cmap_use = field_colors if color_col == "field_type" else CROP_BADGE_COLORS
+                fig_s = px.scatter_map(
+                    v3_pts, lat="lat", lon="lon", color=color_col,
+                    color_discrete_map=cmap_use,
+                    hover_data={"field_type": True, "crop_type": True, "kharif_crop": True, "summer_crop": True, "taluk": True},
+                    zoom=9.3, center={"lat": 12.56, "lon": 76.88}, height=490, title=s_title,
+                )
+                fig_s.update_traces(marker=dict(size=6, opacity=0.88))
+                layers_s = []
                 if boundary_gj is not None:
                     layers_s.append({"sourcetype": "geojson", "source": boundary_gj, "type": "line", "color": "#0F172A", "line": {"width": 2.2}})
                 fig_s.update_layout(map_style="carto-positron", map_layers=layers_s, margin=dict(l=4, r=4, t=38, b=4), paper_bgcolor="#FFFFFF")
                 st.plotly_chart(fig_s, width="stretch")
-                c_dl, c_tb = st.columns([1.0, 1.4])
+            c_dl, c_tb = st.columns([1.0, 1.4])
+            if tif_p.exists():
                 c_dl.download_button(f"Download {tif_name}", data=tif_p.read_bytes(), file_name=tif_name, mime="image/tiff", width="stretch")
+            if leg_p.exists():
+                leg_df = load_csv_cached(str(leg_p))
                 c_tb.dataframe(leg_df[["crop_label", "area_ha", "pct_area"]], width="stretch", hide_index=True)
-
-    st.markdown("#### Final 100m Georeferenced GeoTIFF Deliverables (`.tif`, QGIS / ArcGIS Colormap Embedded)")
-    t_left, t_right = st.columns(2, gap="large")
-    with t_left:
-        if bin_tif.exists():
-            bm = read_geotiff_meta(str(bin_tif))
-            st.markdown(
-                f"""
-                <div class="panel-card">
-                    <h4 style="margin-top:0; color:#0F172A;">Binary Sugarcane 100m GeoTIFF</h4>
-                    <div class="kpi-sub"><b>CRS:</b> {bm['crs']} &bull; <b>Resolution:</b> {bm['res_m']} (1.0 ha/px)</div>
-                    <div class="kpi-sub"><b>Grid:</b> {bm['width']} &times; {bm['height']} px &bull; <b>Valid Ag Pixels:</b> {bm['valid_px']:,} ({bm['valid_px']*1.0:,.0f} ha)</div>
-                    <div class="kpi-sub"><b>Encoding:</b> LZW uint8 (1=Sugarcane, 0=Other Ag, 255=NoData) &bull; <b>Size:</b> {bm['size_mb']} MB</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            st.download_button("Download Binary 100m GeoTIFF (.tif)", data=bin_tif.read_bytes(), file_name="mandya_sugarcane_binary_100m.tif", mime="image/tiff", width="stretch")
-    with t_right:
-        if mc_tif.exists():
-            mm = read_geotiff_meta(str(mc_tif))
-            st.markdown(
-                f"""
-                <div class="panel-card">
-                    <h4 style="margin-top:0; color:#0F172A;">All-Crop 24-Class 100m GeoTIFF</h4>
-                    <div class="kpi-sub"><b>CRS:</b> {mm['crs']} &bull; <b>Resolution:</b> {mm['res_m']} (1.0 ha/px)</div>
-                    <div class="kpi-sub"><b>Grid:</b> {mm['width']} &times; {mm['height']} px &bull; <b>Valid Ag Pixels:</b> {mm['valid_px']:,} ({mm['valid_px']*1.0:,.0f} ha)</div>
-                    <div class="kpi-sub"><b>Encoding:</b> LZW uint8 (Crop IDs 0..23 + Colormap) &bull; <b>Size:</b> {mm['size_mb']} MB</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            st.download_button("Download All-Crop 100m GeoTIFF (.tif)", data=mc_tif.read_bytes(), file_name="mandya_multicrop_100m.tif", mime="image/tiff", width="stretch")
 
     area_csv = METRICS_DIR / "mandya_area_stats.csv"
     legend_csv = MAPS_DIR / "mandya_class_legend.csv"
@@ -923,7 +828,7 @@ def render_batch_upload_fragment() -> None:
 
 def render_validation_dashboard_fragment() -> None:
     active_model = render_model_config_bar("tab3")
-    st.markdown(f"### Locked 20% Holdout Ground-Truth Evaluation — `{active_model}` (N = 3,245 Untouched Polygons)")
+    st.markdown(f"### Validation Evaluation — `{active_model}`")
     ov_df = load_csv_cached(str(METRICS_DIR / "test_20pct_overall_metrics.csv"))
     pc_df = load_csv_cached(str(METRICS_DIR / "test_20pct_per_crop_report.csv"))
     tw_df = load_csv_cached(str(METRICS_DIR / "twdtw_sensor_comparison.csv"))
@@ -947,7 +852,7 @@ def render_validation_dashboard_fragment() -> None:
                 (k1, "top-emerald", f"Binary OA ({active_model})", f"{ms['bin_oa']:.4f}", f"ROC-AUC: {ms['roc_auc']:.4f} | PR-AUC: {ms['pr_auc']:.4f}"),
                 (k2, "top-indigo", f"Binary Sugarcane F1 ({active_model})", f"{ms['sugarcane_f1']:.4f}", f"Prec: {ms['sugarcane_precision']:.4f} | Rec: {ms['sugarcane_recall']:.4f}"),
                 (k3, "top-sky", f"6-Class Major Crops OA ({active_model})", f"{ms6['oa_6class']:.4f}", f"6-Class Macro-F1: {ms6['macro_f1_6class']:.4f}"),
-                (k4, "top-gold", f"24-Class Holdout OA ({active_model})", f"{ms['oa']:.4f}", f"Macro-F1: {ms['macro_f1']:.4f}"),
+                (k4, "top-gold", f"24-Class Validation OA ({active_model})", f"{ms['oa']:.4f}", f"Macro-F1: {ms['macro_f1']:.4f}"),
                 (k5, "top-magenta", f"Binary Kappa ({active_model})", f"{ms['kappa']:.4f}", "0 Spatial Block Leakage"),
             ]
         elif eval_scope == "6-Class Major Crops":
@@ -955,12 +860,12 @@ def render_validation_dashboard_fragment() -> None:
                 (k1, "top-emerald", f"6-Class Major Crops OA ({active_model})", f"{ms6['oa_6class']:.4f}", f"Weighted-F1: {ms6['weighted_f1_6class']:.4f}"),
                 (k2, "top-indigo", f"6-Class Macro-F1 ({active_model})", f"{ms6['macro_f1_6class']:.4f}", f"Sugarcane F1: {ms6['sugarcane_f1_6class']:.4f}"),
                 (k3, "top-sky", f"6-Class Macro Precision ({active_model})", f"{ms6['macro_precision_6class']:.4f}", "Sugarcane, Paddy, Maize, Ragi, Cotton, Other"),
-                (k4, "top-gold", f"6-Class Macro Recall ({active_model})", f"{ms6['macro_recall_6class']:.4f}", "Strict 20% Holdout (N=3,245)"),
+                (k4, "top-gold", f"6-Class Macro Recall ({active_model})", f"{ms6['macro_recall_6class']:.4f}", "Strict Validation (N=3,245)"),
                 (k5, "top-magenta", f"6-Class Cohen Kappa ({active_model})", f"{ms6['kappa_6class']:.4f}", "0 Spatial Block Leakage"),
             ]
         else:
             cards = [
-                (k1, "top-emerald", f"24-Class Holdout OA ({active_model})", f"{ms['oa']:.4f}", f"Weighted-F1: {ms['weighted_f1']:.4f}"),
+                (k1, "top-emerald", f"24-Class Validation OA ({active_model})", f"{ms['oa']:.4f}", f"Weighted-F1: {ms['weighted_f1']:.4f}"),
                 (k2, "top-indigo", f"24-Class Macro-F1 ({active_model})", f"{ms['macro_f1']:.4f}", f"OvR ROC-AUC: {ms['mc_roc_auc']:.4f}"),
                 (k3, "top-sky", f"24-Class Sugarcane F1 ({active_model})", f"{ms['sugarcane_f1']:.4f}", f"Prec: {ms['sugarcane_precision']:.4f} | Rec: {ms['sugarcane_recall']:.4f}"),
                 (k4, "top-gold", f"Binary Sugarcane OA ({active_model})", f"{ms['bin_oa']:.4f}", f"ROC-AUC: {ms['roc_auc']:.4f}"),
@@ -986,7 +891,7 @@ def render_validation_dashboard_fragment() -> None:
             fig_f1.add_trace(go.Bar(y=m1["crop_label"], x=m1["f1_score"], name=m1_name, orientation="h", marker_color="#00C853", customdata=np.stack([m1["precision"], m1["recall"], m1["support"]], axis=-1), hovertemplate="<b>%{y}</b><br>F1: %{x:.3f}<br>Prec: %{customdata[0]:.3f} | Rec: %{customdata[1]:.3f} | n=%{customdata[2]}<extra></extra>"))
             fig_f1.add_trace(go.Bar(y=m1["crop_label"], x=[float(m2.loc[c, "f1_score"]) for c in m1["crop_label"]], name=f"Ref: {ref_name}", orientation="h", marker_color="#4F46E5"))
             fig_f1.update_layout(
-                barmode="group", title=dict(text=f"Per-Crop Holdout F1 — {m1_name}", font=dict(size=13.5, color="#0F172A", family="Space Grotesk")),
+                barmode="group", title=dict(text=f"Per-Crop Validation F1 — {m1_name}", font=dict(size=13.5, color="#0F172A", family="Space Grotesk")),
                 height=590, paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", margin=dict(l=10, r=20, t=52, b=30),
                 legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0, font=dict(color="#0F172A")),
                 xaxis=dict(range=[0, 1.05], gridcolor="#E2E8F0", title_text="F1-Score", tickfont=dict(color="#0F172A")),
@@ -1010,7 +915,7 @@ def render_validation_dashboard_fragment() -> None:
             cm_norm = cm_vals / np.maximum(cm_vals.sum(axis=1, keepdims=True), 1.0)
             fig_cm = go.Figure(go.Heatmap(z=cm_norm, x=cm_cols, y=cm_rows, customdata=cm_vals.astype(int), colorscale="Viridis", zmin=0.0, zmax=1.0, hovertemplate="True: <b>%{y}</b><br>Pred: <b>%{x}</b><br>Recall Share: %{z:.1%}<br>Count: %{customdata}<extra></extra>"))
             fig_cm.update_layout(
-                title=dict(text=f"24-Class Holdout Confusion Matrix — {active_model}", font=dict(size=13.5, color="#0F172A", family="Space Grotesk")),
+                title=dict(text=f"24-Class Validation Confusion Matrix — {active_model}", font=dict(size=13.5, color="#0F172A", family="Space Grotesk")),
                 height=590, paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", margin=dict(l=10, r=20, t=52, b=80),
                 xaxis=dict(tickangle=-45, tickfont=dict(size=10, color="#0F172A"), title_text="Predicted Crop"),
                 yaxis=dict(autorange="reversed", tickfont=dict(size=10, color="#0F172A"), title_text="True Crop"),
@@ -1028,7 +933,7 @@ def render_validation_dashboard_fragment() -> None:
         st.markdown(f"#### Detailed Per-Crop Classification Report — `{active_model}`")
         st.dataframe(pc_df[pc_df["model"] == active_model].drop(columns=["model"]), width="stretch", hide_index=True)
     if not sp_df.empty:
-        with st.expander("View Strict 80% Train / 20% Holdout Dataset Distribution"):
+        with st.expander("View Strict 80% Train / Validation Dataset Distribution"):
             st.dataframe(sp_df, width="stretch", hide_index=True)
 
     rep_html = REPORTS_DIR / "Mandya_All_Models_Analytical_Report.html"
@@ -1237,7 +1142,7 @@ def main() -> None:
             <div class="hero-title">Mandya & Karnataka Geo-AI Command Center</div>
             <div class="hero-subtitle">
                 WebGL Multi-Modal Sentinel-1 SAR + Sentinel-2 Optical + Prithvi-EO-2.0-600M Intelligence •
-                6 Core High-Accuracy Models (8 Selectable Pipelines) verified on Locked 20% Holdout & 100m GeoTIFFs.
+                6 Core High-Accuracy Models (8 Selectable Pipelines) verified on Validation & 100m GeoTIFFs.
             </div>
             <div class="pill-row">
                 <span class="status-pill"><span class="dot-emerald"></span> 16,228 GT Polygons</span>
