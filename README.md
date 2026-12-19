@@ -128,3 +128,12 @@ mandya_crop_classification/
 pip install -r requirements.txt
 streamlit run app/streamlit_app.py
 ```
+
+### Offline / Locally Hostable HTML Dashboard
+For instant offline viewing without Streamlit or Python dependencies, open Mandya_Local_Dashboard.html directly:
+- **Double-click** Mandya_Local_Dashboard.html in File Explorer to open it in Chrome or Edge.
+- **Or serve locally** via Python:
+`ash
+python -m http.server 8000
+# Open http://localhost:8000/Mandya_Local_Dashboard.html
+`
