@@ -1,111 +1,130 @@
-# Mandya & Karnataka Crop Classification with Prithvi-EO-2.0, Sentinel-1/2 & Deep Temporal Models
+# Mandya Dual-Season 10 m Geo-AI Crop Classification (v3.1)
 
-End-to-end geospatial machine learning, deep temporal modeling, foundation-model fusion, and **live inference system** for **Sugarcane detection (Binary)** and **24-class Crop Mapping (Multi-class)** across **16,228 harmonized field polygons** spanning **11 districts of Karnataka, India** (June 2025 – May 2026), with **100 m wall-to-wall Mandya classification GeoTIFFs** and a **Streamlit + FastAPI** command center.
+[![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://share.streamlit.io/deploy?repository=AniketJha4664/mandya-sugarcane-prithvi-classification&branch=master&mainModule=app/streamlit_app.py)
 
----
+## 1. Project Overview
+A Dual-Season (**Kharif: Jul–Dec** & **Summer: Jan–May**) **10 m** Geo-AI Crop Classification pipeline and interactive Streamlit Command Center for **Mandya District, Karnataka** (`EPSG:32643`, `10,931 × 9,237 px`, `10.0 m × 10.0 m`, `0.01 ha/px`, `291,870.52 ha` classified agricultural area).
 
-## Live Inference & GeoTIFF Deliverables
-
-### 1. Interactive Web App (Streamlit) & Cloud Deploy
-- **Run Locally (CUDA GPU — All 8 Model Pipelines + Prithvi-EO-2.0-600M-TL):**
-  ```bash
-  streamlit run app/streamlit_app.py
-  ```
-- **1-Click Streamlit Community Cloud Deploy (`master` branch):**
-  https://share.streamlit.io/deploy?repository=AniketJha4664/mandya-sugarcane-prithvi-classification&branch=master&mainModule=app/streamlit_app.py
-- **FastAPI REST Server (`POST /predict`):**
-  ```bash
-  uvicorn src.api_server:app --reload
-  ```
-  ```bash
-  curl -X POST http://127.0.0.1:8000/predict \
-    -H "Content-Type: application/json" \
-    -d '{"lat": 12.5218, "lon": 76.8951, "start_date": "2025-06-01", "end_date": "2026-06-01", "model_name": "Prithvi-EO-2.0-600M + XGBoost"}'
-  ```
-
-### 2. Streamlined 6 Core Models (8 Selectable Pipelines, Strict `MODEL_REGISTRY`)
-1. `Prithvi-EO-2.0-600M + XGBoost` — 5-fold ensemble (95%-var fold PCA, 50-trial Optuna, `n_estimators=1000`, `lr=0.03`)
-2. `Prithvi-EO-2.0-600M + LightGBM` — 5-fold ensemble (95%-var fold PCA, 50-trial Optuna, `n_estimators=1000`, `lr=0.03`)
-3. `1D-CNN (TempCNN)` — 5-fold S1+S2 CUDA ensemble (85 epochs, AdamW, CosineAnnealingLR, Focal Loss)
-4. `1D-ResNet (ResNet-18)` — 5-fold S1+S2 CUDA ensemble (85 epochs, AdamW, CosineAnnealingLR, Focal Loss)
-5. `L-TAE (Temporal Attention)` — 5-fold S1+S2 CUDA ensemble (85 epochs, AdamW, CosineAnnealingLR, Focal Loss)
-6. `TWDTW (Sentinel-1 Only: RVI + BR)` — K=3 seasonal sowing K-medoids prototypes per crop (`alpha=0.25, beta=40.0d`)
-7. `TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI)` — K=3 seasonal sowing K-medoids prototypes per crop (`alpha=0.15, beta=50.0d`)
-8. `TWDTW (Sentinel-1 + Sentinel-2 Combined)` — K=3 seasonal sowing K-medoids prototypes per crop (`alpha=0.05, beta=40.0d`)
-
-### 3. Mandya 100 m Georeferenced GeoTIFFs (`EPSG:32643`, LZW, Colormap Embedded)
-Directly downloadable from [**GitHub Release `v2.0.0`**](https://github.com/AniketJha4664/mandya-sugarcane-prithvi-classification/releases/tag/v2.0.0) and Tab 2 of the Streamlit app:
-- `mandya_sugarcane_binary_100m.tif` (`1 = Sugarcane`, `0 = Non-Sugarcane Ag`, `255 = Masked/NoData`)
-- `mandya_multicrop_100m.tif` (`0..23` integer Crop IDs matching `outputs/maps/mandya_class_legend.csv`, `255 = NoData`)
+- **10 m GeoTIFF Deliverables (GitHub Release `v3.1.1`):**
+  - `mandya_kharif_2025_10m.tif`
+  - `mandya_summer_2026_10m.tif`
+  - `mandya_combined_3cat_10m.tif`
+  - [Download from GitHub Releases](https://github.com/AniketJha4664/mandya-sugarcane-prithvi-classification/releases/tag/v3.1.1)
 
 ---
 
-## Locked 20% GT Holdout Evaluation (`N = 3,245` Untouched Polygons, 0 Spatial Leakage)
-
-### Overall Model Performance (Binary & 24-Class Multi-Crop)
-| Model Option | Task | OA | Sugarcane Prec | Sugarcane Rec | Sugarcane F1 | Macro-F1 | Weighted-F1 | Kappa | ROC-AUC | PR-AUC |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Prithvi-EO-2.0-600M + LightGBM** | Binary | **0.8545** | 0.7161 | **0.8310** | **0.7693** | **0.8315** | **0.8575** | **0.6639** | 0.9128 | 0.8018 |
-| **Prithvi-EO-2.0-600M + LightGBM** | 24-Class | **0.5763** | 0.7130 | **0.8184** | 0.7620 | 0.4089 | 0.5549 | **0.5038** | 0.9332 | 0.4632 |
-| **Prithvi-EO-2.0-600M + XGBoost** | Binary | 0.8533 | 0.7135 | **0.8310** | 0.7678 | 0.8303 | 0.8563 | 0.6615 | **0.9128** | **0.8059** |
-| **Prithvi-EO-2.0-600M + XGBoost** | 24-Class | 0.5723 | 0.7392 | 0.7962 | **0.7666** | 0.4126 | **0.5557** | 0.5022 | 0.9328 | 0.4622 |
-| **L-TAE (Temporal Attention)** | Binary | 0.8447 | 0.7076 | 0.7973 | 0.7498 | 0.8186 | 0.8472 | 0.6377 | 0.9004 | 0.7989 |
-| **L-TAE (Temporal Attention)** | 24-Class | 0.5599 | 0.7616 | 0.7286 | 0.7447 | **0.4699** | 0.5539 | 0.4973 | **0.9387** | **0.4831** |
-| **1D-CNN (TempCNN)** | Binary | 0.8447 | 0.7148 | 0.7782 | 0.7452 | 0.8167 | 0.8465 | 0.6338 | 0.9024 | 0.7968 |
-| **1D-CNN (TempCNN)** | 24-Class | 0.5436 | **0.7760** | 0.7096 | 0.7413 | 0.4436 | 0.5457 | 0.4799 | 0.9285 | 0.4580 |
-| **1D-ResNet (ResNet-18)** | Binary | 0.8471 | **0.7318** | 0.7518 | 0.7417 | 0.8166 | 0.8477 | 0.6332 | 0.9030 | 0.7953 |
-| **1D-ResNet (ResNet-18)** | 24-Class | 0.5593 | 0.6649 | 0.8152 | 0.7324 | 0.4295 | 0.5425 | 0.4821 | 0.9202 | 0.4382 |
-| **TWDTW (S2 Only: NDVI+EVI+SAVI)** | Binary | 0.6888 | 0.4776 | 0.7086 | 0.5706 | 0.6632 | 0.7018 | 0.3407 | 0.7598 | 0.5343 |
-| **TWDTW (S1+S2 Combined)** | Binary | 0.6305 | 0.4280 | 0.7909 | 0.5554 | 0.6197 | 0.6464 | 0.2844 | 0.7432 | 0.5161 |
-| **TWDTW (S1+S2 Combined)** | 24-Class | 0.2077 | 0.6420 | 0.1742 | 0.2741 | 0.1791 | 0.2331 | 0.1597 | 0.7944 | 0.1879 |
-| **TWDTW (S1 Only: RVI+BR)** | Binary | 0.6398 | 0.4320 | 0.7445 | 0.5467 | 0.6239 | 0.6560 | 0.2813 | 0.7186 | 0.4791 |
-
-### Locked 20% Holdout Figures (300 DPI)
-| Confusion Matrices (`Prithvi-EO-2.0-600M + XGBoost`) | Per-Crop F1 (`Prithvi+XGBoost` vs `L-TAE`) |
-| :---: | :---: |
-| ![Locked 20% Confusion Matrix](outputs/figures/fig_test20_confusion.png) | ![Locked 20% Per-Crop F1](outputs/figures/fig_test20_per_crop_f1.png) |
+## 2. Data & Agronomic Pipeline
+- **Multi-Sensor Satellite Inputs:** Sentinel-2 optical (`NDVI`, `EVI`, `SAVI`, `NDMI`, `NBR` + spectral bands), Sentinel-1 C-band SAR (`RVI`, Backscatter Ratio `BR`), and NASA/IBM **Prithvi-EO-2.0-600M-TL** 3-frame seasonal embeddings.
+- **Dual-Season Agronomic Constraints:**
+  - **Kharif (Jul–Dec, 17 classes):** `Sugarcane`, `Maize`, `Ragi`, `Coconut`, `Paddy`, `Cotton`, `Soyabean`, `Greengram`, `Chilli`, `Bajra`, `Urad`, `Tobacco`, `Ginger`, `Tur`, `Fallow`, `Groundnut`, `Arecanut`.
+  - **Summer (Jan–May, 15 classes / Mandya allowlist):** `Sugarcane`, `Maize`, `Fallow`, `Coconut`, `Cowpea`, `Ragi`, `Sunflower`, `Groundnut`, `Sorghum`, `Arecanut`, `Bengalgram`, `Wheat` (`Paddy`, `Cotton`, `Soyabean`, `Tobacco`, `Greengram`, `Urad`, `Bajra` strictly disallowed in Summer = 0 ha).
+- **Combined 3-Category Cropping Pattern (`291,870.52 ha`):**
+  - **Dual-Season Rotation (Different Crops):** `147,391.76 ha` (`50.50%`)
+  - **Single-Season / Perennial Only:** `128,539.51 ha` (`44.04%`)
+  - **Fallow Land (Both Seasons):** `15,939.25 ha` (`5.46%`)
+- **Season Attribution (Kharif vs. Summer):** `n_train = 8,754`, `n_test = 2,189`, `OA = 0.9991`, `Macro-F1 = 0.9991`, `ROC-AUC = 1.0000`.
 
 ---
 
-## Mandya 100 m Area Breakdown (`401,020 ha` Agricultural Mask)
-| Section | Category / Region | Pixels (100 m) | Area (ha) | Share (%) |
-| :--- | :--- | ---: | ---: | ---: |
-| binary_summary | Sugarcane (Binary) | 34,561 | 34,561.00 | 8.62% |
-| binary_summary | Non-Sugarcane Ag (Binary) | 366,459 | 366,459.00 | 91.38% |
-| multicrop_overall | Maize | 166,831 | 166,831.00 | 41.60% |
-| multicrop_overall | Ragi | 69,886 | 69,886.00 | 17.43% |
-| multicrop_overall | Coconut | 58,740 | 58,740.00 | 14.65% |
-| multicrop_overall | Paddy | 43,730 | 43,730.00 | 10.90% |
-| multicrop_overall | Sugarcane | 40,639 | 40,639.00 | 10.13% |
-| multicrop_overall | Cowpea | 10,079 | 10,079.00 | 2.51% |
-| multicrop_overall | Ginger | 6,796 | 6,796.00 | 1.69% |
-| taluk_sugarcane | Mandya | 11,768 | 11,768.00 | 21.01% |
-| taluk_sugarcane | Malavalli | 10,852 | 10,852.00 | 18.48% |
-| taluk_sugarcane | Maddur | 6,294 | 6,294.00 | 11.62% |
-| taluk_sugarcane | Srirangapatna | 3,021 | 3,021.00 | 8.90% |
-| taluk_sugarcane | Pandavapura | 1,534 | 1,534.00 | 5.08% |
-| taluk_sugarcane | Nagamangala | 563 | 563.00 | 0.66% |
-| taluk_sugarcane | Krishnarajapet | 529 | 529.00 | 0.64% |
-| command_area_sugarcane | KRS | 31,100 | 31,100.00 | 21.55% |
-| command_area_sugarcane | Hemavati | 1,735 | 1,735.00 | 1.23% |
-| command_area_sugarcane | Outside Command Area | 1,694 | 1,694.00 | 1.47% |
+## 3. Complete Model Architectures & Feature/Sensor Combinations (All 9 Models)
+
+### Foundation Model + Tree Ensembles (Prithvi-EO-2.0-600M + S1/S2 Multi-Temporal Fusion)
+1. **`Prithvi-EO-2.0-600M + XGBoost`** — Prithvi-EO-2.0-600M embeddings (160-d PCA) fused with S1+S2 phenological features & ancillary context, classified with regularized gradient-boosted trees (XGBoost). Best Kharif model (`Bin OA 0.8885 / κ 0.7742`; `MC OA 0.7340 / κ 0.6585`) & Best Summer Multiclass (`MC OA 0.7334 / κ 0.6405`).
+2. **`Prithvi-EO-2.0-600M + LightGBM`** — Prithvi-EO-2.0-600M embeddings + S1+S2 features with leaf-wise gradient boosting (LightGBM). Best Summer Binary model (`Bin OA 0.8481 / κ 0.6965`).
+3. **`Prithvi-EO-2.0-600M + Random Forest`** — Prithvi-EO-2.0-600M embeddings + S1+S2 features with bagged decision-tree ensemble (`Kharif Bin κ 0.7213 / MC κ 0.5618`; `Summer Bin κ 0.6625 / MC κ 0.5593`).
+
+### Deep Temporal Neural Networks + Prithvi Fusion (S1/S2 Time Series + Prithvi-EO-2.0-600M)
+4. **`1D-CNN (TempCNN + Prithvi Fusion)`** — 1D temporal convolutions over multi-date S1/S2 sequences fused with Prithvi embeddings.
+5. **`1D-ResNet (ResNet-18 + Prithvi Fusion)`** — 1D residual blocks with skip connections over S1/S2 time series fused with Prithvi embeddings.
+6. **`L-TAE (Temporal Attention + Prithvi Fusion)`** — Lightweight Temporal Attention Encoder weighting key phenological dates, fused with Prithvi embeddings.
+
+### Sensor-Isolated TWDTW Phenological Models (Time-Weighted Dynamic Time Warping + Tree Ensemble)
+7. **`TWDTW (Sentinel-1 Only: RVI + BR)`** — C-band SAR only (`Kharif Bin κ 0.4159 / MC κ 0.2440`; `Summer Bin κ 0.2774 / MC κ 0.1870`).
+8. **`TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI)`** — Optical vegetation indices + SWIR moisture (`Kharif Bin κ 0.6289 / MC κ 0.4664`; `Summer Bin κ 0.5939 / MC κ 0.4941`).
+9. **`TWDTW (Sentinel-1 + Sentinel-2 Combined)`** — Fused SAR + Optical TWDTW (`Kharif Bin κ 0.6510 / MC κ 0.4722`; `Summer Bin κ 0.5748 / MC κ 0.4784`).
+
+> **Sensor Ablation Insight:** C-band SAR alone has lower Kappa than optical S2 because 2-channel SAR ratios (`RVI`, `BR`) carry speckle and lack chlorophyll/red-edge biochemistry. Fusing S1+S2 improves Kharif performance (`0.6289 → 0.6510`) during monsoon cloud cover, while cloud-free Summer favors optical S2 (`0.5939`).
 
 ---
 
-## Repository Structure
+## 4. Full Validation Benchmark Tables
+
+### Table A: Kharif (Jul–Dec) Validation Metrics — All 9 Models
+| Model | Task | OA | Macro-F1 | Weighted-F1 | Sugarcane F1 | ROC-AUC | Kappa |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Prithvi-EO-2.0-600M + XGBoost** | binary | **0.8885** | **0.8871** | **0.8887** | **0.8744** | **0.9473** | **0.7742** |
+| **Prithvi-EO-2.0-600M + XGBoost** | multiclass | **0.7340** | **0.6381** | **0.7338** | 0.8663 | **0.9743** | **0.6585** |
+| **Prithvi-EO-2.0-600M + LightGBM** | binary | 0.8834 | 0.8819 | 0.8836 | 0.8685 | 0.9451 | 0.7638 |
+| **Prithvi-EO-2.0-600M + LightGBM** | multiclass | 0.7211 | 0.6100 | 0.7203 | **0.8670** | 0.9725 | 0.6426 |
+| **Prithvi-EO-2.0-600M + Random Forest** | binary | 0.8631 | 0.8606 | 0.8629 | 0.8420 | 0.9262 | 0.7213 |
+| **Prithvi-EO-2.0-600M + Random Forest** | multiclass | 0.6767 | 0.5153 | 0.6556 | 0.8173 | 0.9585 | 0.5618 |
+| **1D-CNN (TempCNN + Prithvi Fusion)** | binary | 0.8474 | 0.8465 | 0.8479 | 0.8350 | 0.9296 | 0.6937 |
+| **1D-CNN (TempCNN + Prithvi Fusion)** | multiclass | 0.6841 | 0.5826 | 0.6908 | 0.8485 | 0.9661 | 0.6035 |
+| **1D-ResNet (ResNet-18 + Prithvi Fusion)** | binary | 0.8515 | 0.8492 | 0.8515 | 0.8306 | 0.9269 | 0.6985 |
+| **1D-ResNet (ResNet-18 + Prithvi Fusion)** | multiclass | 0.6910 | 0.6003 | 0.6970 | 0.8432 | 0.9659 | 0.6105 |
+| **L-TAE (Temporal Attention + Prithvi Fusion)** | binary | 0.8552 | 0.8537 | 0.8555 | 0.8386 | 0.9336 | 0.7075 |
+| **L-TAE (Temporal Attention + Prithvi Fusion)** | multiclass | 0.6767 | 0.5715 | 0.6819 | 0.8391 | 0.9673 | 0.5932 |
+| **TWDTW (Sentinel-1 Only: RVI + BR)** | binary | 0.7183 | 0.7033 | 0.7115 | 0.6364 | 0.7792 | 0.4159 |
+| **TWDTW (Sentinel-1 Only: RVI + BR)** | multiclass | 0.4080 | 0.2020 | 0.4078 | 0.6529 | 0.7925 | 0.2440 |
+| **TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI)** | binary | 0.8173 | 0.8145 | 0.8173 | 0.7916 | 0.8853 | 0.6289 |
+| **TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI)** | multiclass | 0.5879 | 0.4253 | 0.5846 | 0.7864 | 0.8868 | 0.4664 |
+| **TWDTW (Sentinel-1 + Sentinel-2 Combined)** | binary | 0.8293 | 0.8254 | 0.8286 | 0.7991 | 0.8972 | **0.6510** |
+| **TWDTW (Sentinel-1 + Sentinel-2 Combined)** | multiclass | 0.5934 | 0.4051 | 0.5874 | 0.8010 | 0.9017 | **0.4722** |
+
+### Table B: Summer (Jan–May) Validation Metrics — All 9 Models
+| Model | Task | OA | Macro-F1 | Weighted-F1 | Sugarcane F1 | ROC-AUC | Kappa |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Prithvi-EO-2.0-600M + XGBoost** | binary | 0.8384 | 0.8384 | 0.8385 | 0.8374 | 0.9269 | 0.6787 |
+| **Prithvi-EO-2.0-600M + XGBoost** | multiclass | **0.7334** | **0.6173** | **0.7262** | 0.8432 | **0.9565** | **0.6405** |
+| **Prithvi-EO-2.0-600M + LightGBM** | binary | **0.8481** | **0.8479** | **0.8483** | **0.8425** | **0.9272** | **0.6965** |
+| **Prithvi-EO-2.0-600M + LightGBM** | multiclass | 0.7252 | 0.5854 | 0.7173 | **0.8448** | 0.9540 | 0.6280 |
+| **Prithvi-EO-2.0-600M + Random Forest** | binary | 0.8307 | 0.8306 | 0.8309 | 0.8269 | 0.9137 | 0.6625 |
+| **Prithvi-EO-2.0-600M + Random Forest** | multiclass | 0.6884 | 0.5264 | 0.6659 | 0.8051 | 0.9465 | 0.5593 |
+| **1D-CNN (TempCNN + Prithvi Fusion)** | binary | 0.8345 | 0.8345 | 0.8347 | 0.8330 | 0.9178 | 0.6709 |
+| **1D-CNN (TempCNN + Prithvi Fusion)** | multiclass | 0.6715 | 0.5645 | 0.6794 | 0.7919 | 0.9491 | 0.5784 |
+| **1D-ResNet (ResNet-18 + Prithvi Fusion)** | binary | 0.8181 | 0.8181 | 0.8180 | 0.8187 | 0.9122 | 0.6389 |
+| **1D-ResNet (ResNet-18 + Prithvi Fusion)** | multiclass | 0.6826 | 0.5608 | 0.6868 | 0.8140 | 0.9468 | 0.5870 |
+| **L-TAE (Temporal Attention + Prithvi Fusion)** | binary | 0.8278 | 0.8277 | 0.8279 | 0.8251 | 0.9124 | 0.6571 |
+| **L-TAE (Temporal Attention + Prithvi Fusion)** | multiclass | 0.6473 | 0.5344 | 0.6576 | 0.7801 | 0.9454 | 0.5466 |
+| **TWDTW (Sentinel-1 Only: RVI + BR)** | binary | 0.6386 | 0.6380 | 0.6392 | 0.6233 | 0.6830 | 0.2774 |
+| **TWDTW (Sentinel-1 Only: RVI + BR)** | multiclass | 0.4078 | 0.1668 | 0.3887 | 0.6011 | 0.7187 | 0.1870 |
+| **TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI)** | binary | 0.7973 | 0.7968 | 0.7976 | 0.7863 | 0.8805 | **0.5939** |
+| **TWDTW (Sentinel-2 Only: NDVI + EVI + SAVI)** | multiclass | 0.6222 | 0.4269 | 0.6173 | 0.7875 | 0.8907 | **0.4941** |
+| **TWDTW (Sentinel-1 + Sentinel-2 Combined)** | binary | 0.7866 | 0.7866 | 0.7869 | 0.7822 | 0.8762 | 0.5748 |
+| **TWDTW (Sentinel-1 + Sentinel-2 Combined)** | multiclass | 0.6154 | 0.4336 | 0.6056 | 0.7730 | 0.8942 | 0.4784 |
+
+### Table C: Mandya 10 m Area Breakdown (Combined 3-Category)
+| Category | Area (ha) | Share (%) |
+| :--- | ---: | ---: |
+| **Dual-Season Rotation (Different Crops)** | 147,391.76 | 50.50% |
+| **Single-Season / Perennial Only** | 128,539.51 | 44.04% |
+| **Fallow Land (Both Seasons)** | 15,939.25 | 5.46% |
+
+---
+
+## 5. Interactive Streamlit Dashboard Features
+- **True Square Grid Choropleth (`Grid View`)** & **Field Points (`Zoomed`)** over Mandya agricultural cells (lakes, hills, and towns remain uncolored).
+- **Watermark-Free Basemaps:** OpenStreetMap (Blue Lakes), Esri Satellite Hybrid, and Dark Geo-AI.
+- **Dual-Season KPI Cards:** Live Binary & Multiclass OA/Kappa for all 9 models, Taluk & Crop filters, hover tooltips, side-by-side Area Breakdown charts, direct 10 m GeoTIFF downloads, and downloadable v3.1 reports (`.html`, `.docx`, `.xlsx`).
+
+---
+
+## 6. Repository Structure & Quickstart
 ```text
-├── app/
-│   └── streamlit_app.py                  # WebGL + @st.fragment Geo-AI Command Center (8 pipelines, 100m GeoTIFFs)
-├── deploy_assets/                        # Compact 4.25 MB cloud bundle (metadata, TWDTW refs, 100m GeoTIFFs, boundary)
-├── tests/
-│   └── test_models_distinct.py           # Strict MODEL_REGISTRY verification across all 8 selectable pipelines
-└── src/
-    ├── 01_harmonize_gt.py                # Multi-source GT v2 harmonization & strict 80/20 spatial split
-    ├── 02_gee_extract_s1_s2.py           # Incremental GEE S1 (RVI, BR) + S2 (NDVI, EVI, SAVI) extraction
-    ├── 02b_gee_extract_prithvi_chips.py  # Incremental GEE 6-band x 6-timestamp 32x32 HLS chip extraction
-    ├── 03_extract_prithvi_embeddings.py  # Prithvi-EO-2.0-600M-TL FP16 GPU inference (1280-d embeddings)
-    ├── 09_generate_mandya_map.py         # Tiled 100m Mandya LZW GeoTIFFs (embedded colormaps) & area stats
-    ├── 10_train_live_production.py       # 80%-split 6-core / 8-option training + locked 20% GT validation
-    ├── live_inference.py                 # Strict MODEL_REGISTRY live inference & GeoTIFF polygon exporter
-    └── api_server.py                     # FastAPI REST endpoint (POST /predict, GET /health)
+mandya_crop_classification/
+├── app/streamlit_app.py                  # 4-Tab Geo-AI Streamlit Command Center
+├── src/13_build_seasonal_gt.py           # Dual-Season GT & 3-frame Prithvi embeddings
+├── src/14_train_seasonal_models.py       # Kharif & Summer 8-pipeline training
+├── src/15_generate_seasonal_mandya_maps.py # 10 m EPSG:32643 GeoTIFF generator
+├── src/16_add_prithvi_rf_and_verify.py   # Prithvi + Random Forest trainer & verifier
+├── src/18_twdtw_ensemble_exp.py          # Sensor-isolated TWDTW meta-ensemble
+├── src/11_generate_analytical_report.py  # HTML, DOCX, XLSX v3.1 report generator
+├── outputs/metrics/                      # kharif_test20_metrics.csv, summer_test20_metrics.csv
+├── outputs/reports/                      # Mandya_All_Models_Analytical_Report.{html,docx,xlsx}
+└── requirements.txt                      # CPU-only Streamlit Cloud dependencies
+```
+
+```bash
+pip install -r requirements.txt
+streamlit run app/streamlit_app.py
 ```
